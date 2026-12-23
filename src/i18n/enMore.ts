@@ -4,6 +4,7 @@
 export const MORE: Record<string, string> = {
   "Участники ·": "Members ·",
   "треков": "songs",
+  "Лайки друга": "A friend's likes",
   "трека": "songs",
   // files
   "MP3, FLAC, M4A/AAC, OGG/Opus, WAV. Файлы остаются на месте — EvPlayer только читает их.": "MP3, FLAC, M4A/AAC, OGG/Opus, WAV. The files stay where they are — EvPlayer only reads them.",
