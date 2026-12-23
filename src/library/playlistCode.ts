@@ -8,7 +8,8 @@ export interface SharedPlaylist {
   description?: string;
   icon?: string;
   tracks: Track[];
-  /** a copy of someone's «Понравившиеся»: pasting it adds to your likes */
+  /** made from someone's «Понравившиеся» (codes of older versions say so; new ones do not, because
+   * those versions put such a code straight into the likes of whoever pasted it) */
   likes?: boolean;
 }
 
@@ -82,7 +83,6 @@ export async function encodePlaylistCode(p: SharedPlaylist): Promise<string> {
     n: p.title,
     ...(p.description ? { d: p.description } : {}),
     ...(p.icon && p.icon.length <= MAX_ICON ? { c: p.icon } : {}),
-    ...(p.likes ? { l: 1 as const } : {}),
     t: p.tracks.map((t) => [SHORT[t.source], t.id, t.title, t.durationMs, t.artwork ?? "", t.artists.map((a) => [a.id, a.name] as [string, string])]),
   };
   const raw = new TextEncoder().encode(JSON.stringify(wire));

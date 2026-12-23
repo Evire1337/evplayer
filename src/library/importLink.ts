@@ -201,6 +201,9 @@ let running: AbortController | null = null;
 /** where an import goes: a new playlist, or added to «Понравившиеся» */
 export type ImportTarget = "playlist" | "likes";
 
+/** what a shared list is called as a playlist: someone else's likes under their own name would look like yours */
+export const sharedTitle = (title: string, likes?: boolean): string => (likes || title.trim() === "Понравившиеся" ? "Лайки друга" : title);
+
 function songsWord(n: number): string {
   const d = n % 10;
   const dd = n % 100;
@@ -211,8 +214,8 @@ function songsWord(n: number): string {
 
 /**
  * fetch the link or read the code, match songs if needed, then save it as a new playlist
- * (or add it to «Понравившиеся») and open it. A code copied from someone's likes goes to
- * the likes unless asked otherwise.
+ * and open it. A code made from someone's likes becomes a playlist too: a friend's songs go into
+ * your likes only when you ask for it («Понравившиеся» → «Вставить код или ссылку»).
  */
 /** several codes pasted at once (a text file with all the playlists): each becomes its own playlist */
 async function importManyCodes(codes: string[], target?: ImportTarget): Promise<void> {
@@ -232,10 +235,10 @@ async function importManyCodes(codes: string[], target?: ImportTarget): Promise<
       const shared = await decodePlaylistCode(code);
       if (!shared.tracks.length) continue;
       const lib = useLibrary.getState();
-      if ((target ?? (shared.likes ? "likes" : "playlist")) === "likes") {
+      if (target === "likes") {
         songs += lib.addLikes(shared.tracks);
       } else {
-        const playlist = lib.createPlaylist(shared.title, shared.description);
+        const playlist = lib.createPlaylist(sharedTitle(shared.title, shared.likes), shared.description);
         if (shared.icon) lib.updatePlaylist(playlist.id, { icon: shared.icon });
         lib.addToPlaylist(playlist.id, shared.tracks);
         songs += shared.tracks.length;
@@ -279,17 +282,18 @@ export async function importFromLink(text: string, target?: ImportTarget): Promi
     const missed = fetched.named ? fetched.named.length - tracks.length : 0;
     const missedNote = missed > 0 ? `, ${missed} не нашлось` : "";
     let summary: string;
-    if ((target ?? (fetched.likes ? "likes" : "playlist")) === "likes") {
+    const title = sharedTitle(fetched.title, fetched.likes);
+    if (target === "likes") {
       const added = lib.addLikes(tracks);
       const already = tracks.length - added;
       summary = `В «Понравившиеся» добавлено ${songsWord(added)}${already > 0 ? ` (${already} уже были)` : ""}${missedNote}`;
       useNavigation.getState().go("playlist", "likes");
     } else {
-      const playlist = lib.createPlaylist(fetched.title, fetched.description);
+      const playlist = lib.createPlaylist(title, fetched.description);
       const icon = fetched.icon ?? (fetched.artwork && /^https:/.test(fetched.artwork) ? fetched.artwork : undefined);
       if (icon) lib.updatePlaylist(playlist.id, { icon });
       lib.addToPlaylist(playlist.id, tracks);
-      summary = `Плейлист «${fetched.title}»: ${songsWord(tracks.length)}${missedNote}`;
+      summary = `Плейлист «${title}»: ${songsWord(tracks.length)}${missedNote}`;
       useNavigation.getState().go("playlist", playlist.id);
     }
     toast(summary);
