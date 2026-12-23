@@ -1,4 +1,5 @@
-//! `evplayer-native --snapshot out.png [--size 1280x800] [--scale 1.25] [--page name]`:
+//! `evplayer-native --snapshot out.png [--size 1280x800] [--scale 1.25] [--page name]
+//! [--timing]`:
 //! lays the interface out and draws it into a picture with no window at all (ui/soft.rs does
 //! the drawing, the same pixels the video card makes up to rounding). For checking how a page
 //! looks without opening anything on the screen, and for the layout tests.
@@ -85,18 +86,37 @@ pub fn run(mut app: App, ctx: egui::Context, mut o: Options) -> Result<(), Strin
     // a few passes: egui settles sizes over the first frames, pictures arrive
     // a search or an artist waits for the services to answer
     let passes = if o.page.as_deref().is_some_and(|p| p.starts_with("search:") || p.starts_with("artist:")) { 40 } else { 6 };
-    for pass in 0..passes {
+    // `--timing`: how long each frame took to lay out (and to cut into triangles), as the
+    // window does it; the page is drawn thirty times over, so its caches are warm
+    let timing = std::env::args().any(|a| a == "--timing");
+    let mut took = Vec::new();
+    for pass in 0..if timing { passes + 30 } else { passes } {
+        let started = std::time::Instant::now();
         let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, points)), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(o.scale);
         input.time = Some(pass as f64 * 0.1);
         let out = if mini { ctx.run_ui(input, |ui| super::mini::snapshot_bar(ui, &app, &mut cover)) } else { ctx.run_ui(input, |ui| app.ui(ui)) };
+        let laid = started.elapsed();
         let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
+        took.push((laid, started.elapsed() - laid));
+        if timing && pass >= passes {
+            let mut d = out.textures_delta;
+            d.clear();
+            continue;
+        }
         renderer.set_textures(&out.textures_delta);
         renderer.render(&prims, out.pixels_per_point, &mut px, o.width as usize, o.height as usize, true);
         renderer.free_textures(&out.textures_delta);
         let mut d = out.textures_delta;
         d.clear();
         std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    if timing {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+        let mut warm: Vec<_> = took[passes..].to_vec();
+        warm.sort();
+        let (first, mid) = (took[0].0, warm[warm.len() / 2]);
+        println!("[timing] {}: first layout {:.2} ms, then {:.2} ms + {:.2} ms of triangles", o.page.as_deref().unwrap_or("home"), ms(first), ms(mid.0), ms(mid.1));
     }
     let rgb: Vec<u8> = px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
     image::save_buffer(Path::new(&o.out), &rgb, o.width, o.height, image::ColorType::Rgb8).map_err(|e| e.to_string())
