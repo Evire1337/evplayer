@@ -194,6 +194,8 @@ pub struct App {
     pub dragging_files: bool,
     /// paths dropped on the window since the last frame
     dropped: Vec<PathBuf>,
+    /// «Итоги года» are open over everything
+    pub recap: Option<pages::recap::RecapUi>,
 }
 
 /// what the app keeps of the window (to drag it, minimize it, know if it is maximized)
@@ -274,6 +276,7 @@ impl App {
             watcher,
             dragging_files: false,
             dropped: Vec::new(),
+            recap: None,
         }
     }
 
@@ -515,6 +518,14 @@ impl App {
             self.page = Page::Playlist(name.to_string());
             return;
         }
+        // "recap:3": that screen of «Итоги года»
+        if let Some(n) = name.strip_prefix("recap:").and_then(|n| n.parse().ok()) {
+            self.open_recap();
+            if let Some(r) = self.recap.as_mut() {
+                r.stand_at(n);
+            }
+            return;
+        }
         // "library:list": the library as a list (only for this picture, nothing is saved)
         if name == "library:list" {
             state::get().settings.write().unwrap().library_view = crate::store::state::LibraryView::List;
@@ -693,11 +704,20 @@ impl App {
             self.add_local(paths);
             self.go(Page::Files);
         }
-        keys::Keys::window_keys(&ctx, self);
+        // the stories have keys of their own (Space stops them, not the music)
+        if self.recap.is_none() {
+            keys::Keys::window_keys(&ctx, self);
+        }
         if matches!(self.view.status, Status::Playing | Status::Loading) {
             ctx.request_repaint_after(TICK_PLAYING);
         }
         let screen = ui.max_rect();
+        if self.recap_ui(ui, screen) {
+            self.titlebar(ui, screen);
+            self.toasts_ui(ui, screen);
+            self.resize_edges(ui, screen);
+            return;
+        }
         self.backdrop(ui, screen);
         self.titlebar(ui, screen);
         self.rail(ui, screen);
@@ -800,7 +820,7 @@ impl App {
             with_window(|w| w.set_maximized(!w.is_maximized()));
         }
         // back
-        if !self.back.is_empty() || self.page == Page::Now {
+        if self.recap.is_none() && (!self.back.is_empty() || self.page == Page::Now) {
             let r = Rect::from_center_size(pos2(screen.left() + 126.0, bar.center().y), vec2(30.0, 30.0));
             let resp = ui.interact(r, ui.scope_id().with("back"), Sense::click());
             widgets::paint_icon_button(ui, r, &resp, ic::BACK, false);

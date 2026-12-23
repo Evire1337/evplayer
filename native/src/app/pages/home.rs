@@ -58,6 +58,7 @@ impl App {
                     });
                 }
             });
+            self.recap_banner(ui);
             self.recent(ui);
             self.for_you(ui);
             self.smart_row(ui);
@@ -303,6 +304,10 @@ impl App {
                 ui.add_space(8.0);
                 if let Some(i) = super::kit::segmented(ui, &["Неделя", "Месяц", "Всё время"], range) {
                     range = i;
+                }
+                ui.add_space(8.0);
+                if widgets::btn(ui, Some("sparkle"), "Итоги года", false).clicked() {
+                    self.open_recap();
                 }
             });
         });

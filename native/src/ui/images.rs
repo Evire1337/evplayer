@@ -177,6 +177,11 @@ pub struct CoverLoader {
 }
 
 impl CoverLoader {
+    /// (the disk cache, the covers of your own files), to load pictures elsewhere the same way
+    pub fn folders(&self) -> (Option<PathBuf>, PathBuf) {
+        (self.disk.clone(), self.local_covers.clone())
+    }
+
     /// blocking: call it from a thread
     pub fn load(&self, src: &str, px: u32) -> Option<ColorImage> {
         let px = px.div_ceil(64) * 64;
@@ -315,6 +320,11 @@ impl Images {
 
     pub fn loader(&self) -> CoverLoader {
         CoverLoader { disk: self.disk.clone(), local_covers: self.local_covers.clone() }
+    }
+
+    /// some picture is still on its way
+    pub fn loading(&self) -> bool {
+        self.slots.values().any(|s| matches!(s, Slot::Loading))
     }
 
     /// the colour of a picture already loaded (any size)

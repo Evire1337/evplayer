@@ -8,6 +8,7 @@ mod home;
 pub mod jam;
 mod library;
 pub mod now;
+pub mod recap;
 mod search;
 pub mod services;
 mod settings;

@@ -84,7 +84,7 @@ pub fn run(mut app: App, ctx: egui::Context, mut o: Options) -> Result<(), Strin
     let mut px = vec![0u32; (o.width * o.height) as usize];
     // a few passes: egui settles sizes over the first frames, pictures arrive
     // a search or an artist waits for the services to answer
-    let passes = if o.page.as_deref().is_some_and(|p| p.starts_with("search:") || p.starts_with("artist:")) { 40 } else { 6 };
+    let passes = if o.page.as_deref().is_some_and(|p| p.starts_with("search:") || p.starts_with("artist:") || p.starts_with("recap:")) { 24 } else { 6 };
     for pass in 0..passes {
         let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, points)), ..Default::default() };
         input.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(o.scale);
