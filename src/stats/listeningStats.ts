@@ -9,7 +9,7 @@ const SAVE_DEBOUNCE_MS = 500;
 // days older than this are folded into a running total to keep the store small
 const KEEP_DAYS = 400;
 
-interface DayRow {
+export interface DayRow {
   n: number;
   ms: number;
 }
@@ -24,7 +24,7 @@ export interface TrackStatsRecord {
   sms?: number;
 }
 
-interface StatsData {
+export interface StatsData {
   version: 1;
   tracks: Record<string, TrackStatsRecord>;
 }
@@ -210,16 +210,25 @@ export interface TopArtist {
   cover?: string;
 }
 
+/**
+ * What an artist is counted under: the id, else the name (a song from a file has no artist
+ * ids); null for a nameless one, which is not counted.
+ */
+export function artistKey(artist: Track["artists"][number]): string | null {
+  const name = artist.name?.trim();
+  if (!name || name === "Unknown Artist") return null;
+  return artist.id && artist.id !== "unknown" ? artist.id : `name:${name.toLowerCase()}`;
+}
+
 export function getTopArtists(range: StatsRange, limit = 10, now = new Date()): TopArtist[] {
   const byArtist = new Map<string, TopArtist>();
   for (const record of Object.values(load().tracks)) {
     const total = sumRange(record, range, now);
     if (!total.n) continue;
     for (const artist of record.track.artists ?? []) {
-      const name = artist.name?.trim();
-      if (!name || name === "Unknown Artist") continue;
-      const key = artist.id && artist.id !== "unknown" ? artist.id : `name:${name.toLowerCase()}`;
-      const row = byArtist.get(key) ?? { id: artist.id, name, plays: 0, ms: 0, cover: record.track.artwork };
+      const key = artistKey(artist);
+      if (!key) continue;
+      const row = byArtist.get(key) ?? { id: artist.id, name: artist.name.trim(), plays: 0, ms: 0, cover: record.track.artwork };
       row.plays += total.n;
       row.ms += total.ms;
       byArtist.set(key, row);
@@ -310,6 +319,11 @@ export function clearListeningStats(): void {
   state = { version: 1, tracks: {} };
   writeNow();
   if (typeof window !== "undefined") window.dispatchEvent(new Event("stats:changed"));
+}
+
+/** all the records, for reading only («Итоги года» counts a whole year from them) */
+export function listeningData(): Readonly<StatsData> {
+  return load();
 }
 
 /** everything, for a backup */

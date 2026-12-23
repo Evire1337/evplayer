@@ -10,6 +10,7 @@ import "@fontsource/onest/800.css";
 import "./styles/base.css";
 import "./styles/app.css";
 import "./jam/jam.css";
+import "./styles/recap.css";
 import "./styles/phone.css";
 
 const root = ReactDOM.createRoot(document.getElementById("root")!);

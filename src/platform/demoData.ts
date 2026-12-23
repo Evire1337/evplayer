@@ -1,3 +1,4 @@
+import type { TrackStatsRecord } from "@/stats/listeningStats";
 import type { Track } from "@/types";
 
 // Sample data for looking at the whole design in a browser without a library of your own:
@@ -37,6 +38,45 @@ export const demoTracks: Track[] = NAMES.map(([artist, title, seconds], i) => ({
   permalink: `https://soundcloud.com/demo/track-${i}`,
 }));
 
+const WORDS = ["Полночь", "Neon", "Окна", "Slow Motion", "Дождь", "Static", "Электричка", "Paper Planes", "Север", "Afterglow", "Маяк", "Velvet"];
+
+/** more songs, only in the statistics: a year has more of them than a library page needs */
+const moreTracks: Track[] = Array.from({ length: 84 }, (_, i) => ({
+  id: `sc:${9_100_000 + i}`,
+  source: "soundcloud",
+  title: `${WORDS[i % WORDS.length]}${i >= WORDS.length ? ` ${Math.floor(i / WORDS.length) + 1}` : ""}`,
+  artists: [i % 3 ? { id: `scu:extra${i % 37}`, name: `${WORDS[(i * 5) % WORDS.length]} ${["Club", "Quartet", "FM"][i % 3]}` } : { id: `scu:${i % NAMES.length}`, name: NAMES[i % NAMES.length][0] }],
+  durationMs: (150 + ((i * 37) % 160)) * 1000,
+  artwork: cover(i + 20),
+}));
+
+/** thirteen months of listening, into last year (the same plays on every run), so the statistics and «Итоги года» are full */
+function demoStats(now = new Date()): { version: 1; seeded: true; tracks: Record<string, TrackStatsRecord> } {
+  let seed = 7;
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const all = [...demoTracks, ...moreTracks];
+  const tracks: Record<string, TrackStatsRecord> = {};
+  for (let back = 390; back >= 0; back--) {
+    const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back, 18);
+    // quiet days, and seasons: more music in spring and in autumn
+    if (random() < 0.13) continue;
+    const plays = Math.round((6 + random() * 22) * (1 + 0.45 * Math.sin((date.getMonth() / 12) * Math.PI * 4)));
+    for (let p = 0; p < plays; p++) {
+      // a few favourites are played far more often than the rest; new songs come in over the year
+      const known = Math.min(all.length, 40 + Math.round((390 - back) / 6));
+      const track = all[Math.floor(random() ** 2.1 * known)];
+      const iso = date.toISOString();
+      const record = (tracks[track.id] ??= { track, days: {}, old: { n: 0, ms: 0 }, first: iso, last: iso });
+      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+      const row = (record.days[key] ??= { n: 0, ms: 0 });
+      row.n += 1;
+      row.ms += Math.round(track.durationMs * (0.6 + random() * 0.4));
+      record.last = iso;
+    }
+  }
+  return { version: 1, seeded: true, tracks };
+}
+
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const PLAYLISTS: Array<[string, number[]]> = [
@@ -65,6 +105,7 @@ export function demoStorage(): Record<string, unknown> {
       },
       version: 0,
     },
+    "evplayer.stats.v1": demoStats(),
   };
 }
 

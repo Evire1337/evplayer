@@ -41,6 +41,12 @@ class MainActivity : TauriActivity() {
       }
     }
 
+    /** Android 9 and older: the permission to put a picture into the gallery (PictureSaver) */
+    fun askToSaveFiles() {
+      val activity = instance ?: return
+      activity.runOnUiThread { activity.requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 1) }
+    }
+
     /** the page (and its music) is there to take commands */
     val isRunning: Boolean get() = webView != null
 

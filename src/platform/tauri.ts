@@ -117,6 +117,7 @@ export function createTauriApi(): EvPlayerApi {
     },
     files: {
       saveText: (name, text) => invoke("save_text", { name, text }),
+      savePng: (name, png) => invoke("save_png", png, { headers: { "x-file-name": name } }),
       openText: (extensions) => invoke("open_text", { extensions }),
     },
     tray: {
