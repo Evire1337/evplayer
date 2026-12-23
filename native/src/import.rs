@@ -102,7 +102,14 @@ pub struct Shared {
     pub description: Option<String>,
     pub icon: Option<String>,
     pub tracks: Vec<Track>,
+    /// made from someone's «Понравившиеся» (older versions marked such codes)
     pub likes: bool,
+}
+
+/// What a shared list is called when it becomes a playlist: someone else's likes under their own
+/// name would look like yours
+fn shared_title(title: &str, likes: bool) -> String {
+    if likes || title.trim() == "Понравившиеся" { crate::i18n::t("Лайки друга") } else { title.to_string() }
 }
 
 /// a playlist as a line of text: EVP2.<base64url of deflate-raw json> (the page's own format)
@@ -120,9 +127,8 @@ pub fn encode_code(p: &Shared) -> String {
     if let Some(c) = p.icon.as_ref().filter(|c| c.len() <= MAX_ICON) {
         wire["c"] = serde_json::json!(c);
     }
-    if p.likes {
-        wire["l"] = serde_json::json!(1);
-    }
+    // no mark for a list made from the likes: older versions put such a code straight into the
+    // likes of whoever pasted it
     let raw = wire.to_string();
     let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
     if enc.write_all(raw.as_bytes()).is_ok() {
@@ -481,6 +487,9 @@ pub struct Progress {
 }
 
 /// read the link or code, find the songs, save them; runs on its own thread
+/// Fetch or read what was pasted and save it as a new playlist, also when it was made from
+/// someone's likes: a friend's songs go into your likes only when you ask for it («Понравившиеся»
+/// → «Вставить код или ссылку», `to_likes`).
 pub fn run(text: String, to_likes: Option<bool>, cancel: Arc<AtomicBool>, progress: Arc<Mutex<Progress>>) {
     let set = |t: &str| {
         progress.lock().unwrap().text = crate::i18n::t(t);
@@ -495,11 +504,11 @@ pub fn run(text: String, to_likes: Option<bool>, cancel: Arc<AtomicBool>, progre
             set(&format!("Читаю коды: {} из {}", n + 1, codes.len()));
             match decode_code(code) {
                 Ok(s) if !s.tracks.is_empty() => {
-                    if to_likes.unwrap_or(s.likes) {
+                    if to_likes.unwrap_or(false) {
                         songs += st.update_library(|l| l.add_likes(&s.tracks));
                     } else {
                         st.update_library(|l| {
-                            let id = l.create_playlist(&s.title, s.description.as_deref(), None);
+                            let id = l.create_playlist(&shared_title(&s.title, s.likes), s.description.as_deref(), None);
                             if let Some(p) = l.playlist_mut(&id) {
                                 p.icon = s.icon.clone();
                             }
@@ -542,13 +551,14 @@ pub fn run(text: String, to_likes: Option<bool>, cancel: Arc<AtomicBool>, progre
         }
         let missed = f.named.len().saturating_sub(tracks.len());
         let missed_note = if !f.named.is_empty() && missed > 0 { format!(", {missed} не нашлось") } else { String::new() };
-        if to_likes.unwrap_or(f.likes) {
+        let title = shared_title(&f.title, f.likes);
+        if to_likes.unwrap_or(false) {
             let added = st.update_library(|l| l.add_likes(&tracks));
             let already = tracks.len() - added;
             Ok((format!("В «Понравившиеся» добавлено {}{}{missed_note}", crate::i18n::tracks(added), if already > 0 { format!(" ({already} уже были)") } else { String::new() }), Some("likes".into())))
         } else {
             let id = st.update_library(|l| {
-                let id = l.create_playlist(&f.title, f.description.as_deref(), None);
+                let id = l.create_playlist(&title, f.description.as_deref(), None);
                 let icon = f.icon.clone().or_else(|| f.artwork.clone().filter(|a| a.starts_with("https:")));
                 if let Some(p) = l.playlist_mut(&id) {
                     p.icon = icon;
@@ -556,7 +566,7 @@ pub fn run(text: String, to_likes: Option<bool>, cancel: Arc<AtomicBool>, progre
                 l.add_to_playlist(&id, &tracks);
                 id
             });
-            let mut s = format!("Плейлист «{}»: {}{missed_note}", f.title, crate::i18n::tracks(tracks.len()));
+            let mut s = format!("Плейлист «{}»: {}{missed_note}", title, crate::i18n::tracks(tracks.len()));
             if f.truncated {
                 s.push_str(". Без входа Spotify показывает по ссылке только первые 100 треков");
             }
@@ -590,8 +600,14 @@ mod tests {
         assert!(code.starts_with("EVP2."));
         let back = decode_code(&format!("\u{FEFF}  {code}\n")).unwrap();
         assert_eq!(back.title, "Утро");
-        assert!(back.likes);
+        // the likes are not marked any more: an older version would put them into the friend's likes
+        assert!(!back.likes);
         assert_eq!(back.tracks[0], t);
+        assert_eq!(shared_title("Утро", false), "Утро");
+        assert_eq!(shared_title("Понравившиеся", false), "Лайки друга");
+        // a code from an older version still reads, mark and all
+        let old = decode_code(&format!("EVP1.{}", b64(br#"{"v":2,"n":"X","l":1,"t":[]}"#))).unwrap();
+        assert!(old.likes);
         // EVP1: plain base64url JSON, as the page makes it without CompressionStream
         let plain = format!("EVP1.{}", b64(br#"{"v":2,"n":"X","t":[["y","yt:abcdefghijk","T",2000,"",[["yta:1","A"]]]]}"#));
         let p = decode_code(&plain).unwrap();

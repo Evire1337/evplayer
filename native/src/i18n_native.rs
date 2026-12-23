@@ -2,6 +2,7 @@
 //! src/i18n/en.ts and enMore.ts). Russian text → English, as in en.ts.
 
 pub const NATIVE: &[(&str, &str)] = &[
+    ("Лайки друга", "A friend's likes"),
     ("YouTube временно ограничил запросы с вашего адреса, попробуйте позже", "YouTube is limiting requests from your address for now, try again later"),
     ("Играет", "Playing"),
     ("ремикс", "remix"),
