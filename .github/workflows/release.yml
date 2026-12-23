@@ -1,22 +1,80 @@
 name: Release
 
-# Push a tag like v0.4.0 (matching "version" in package.json) and this builds EvPlayer for
-# Windows (x64: the native player, native/), Linux (x64 and ARM: .deb, .rpm, AppImage, and a
-# package for Arch) and Android, and publishes a GitHub release with latest.json for the updaters. The release stays a draft until every
-# computer's files are in it.
+# Push a tag like v0.4.0 (matching the versions in package.json and native/Cargo.toml) and this
+# builds EvPlayer for Windows (x64: the native player, native/), Linux (x64 and ARM: .deb, .rpm,
+# AppImage, and a package for Arch) and Android, all at the same time, and publishes a GitHub
+# release with latest.json for the updaters. The release stays a draft until every file is in
+# it and the tests have passed. If a computer fails, "Re-run failed jobs" finishes the same draft.
+# Started by hand (Actions -> Release -> Run workflow) it is a rehearsal: the same builds go into
+# a draft nobody sees, which is checked and deleted.
 # Needs the repository secret TAURI_SIGNING_PRIVATE_KEY (the update signing key).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  draft:
+    runs-on: ubuntu-latest
     outputs:
-      release_id: ${{ steps.draft.outputs.release_id }}
+      tag: ${{ steps.draft.outputs.tag }}
+      version: ${{ steps.draft.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the versions and open a draft release
+        id: draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          NATIVE=$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -1)
+          [ "$NATIVE" = "$VERSION" ] || { echo "package.json $VERSION and native/Cargo.toml $NATIVE do not match"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            TAG="$GITHUB_REF_NAME"
+            [ "v$VERSION" = "$TAG" ] || { echo "Tag $TAG does not match version $VERSION"; exit 1; }
+            gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "EvPlayer $VERSION" --notes-file packaging/release-notes.md
+          else
+            TAG="rehearsal-$GITHUB_RUN_ID"
+            gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --draft --title "Rehearsal of $VERSION" --notes "Deleted by itself."
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  page-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+
+  native-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+      - run: cargo test --locked
+        working-directory: native
+
+  # There is no latest.yml any more: the Electron versions (0.3) would lose their library here,
+  # which only the Tauri versions knew how to bring over.
+  windows:
+    needs: draft
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -31,79 +89,32 @@ jobs:
         with:
           workspaces: native -> ../native-target
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test
-      - name: Check the tag matches the versions
-        shell: bash
-        run: |
-          VERSION=$(node -p "require('./package.json').version")
-          NATIVE=$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -1)
-          if [ "v$VERSION" != "$GITHUB_REF_NAME" ] || [ "$NATIVE" != "$VERSION" ]; then
-            echo "Tag $GITHUB_REF_NAME, package.json $VERSION and native/Cargo.toml $NATIVE do not match"; exit 1
-          fi
-      - run: cargo test --locked
-        working-directory: native
-        env:
-          CARGO_TARGET_DIR: ../native-target
       - name: Build the player and the installer, signed for the updaters
-        id: native
         uses: ./.github/actions/native-windows
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: out/*.exe
-          retention-days: 3
-      # built into a draft first and published only when every file is there, so a release
-      # is never seen half-uploaded. latest.json gets three entries for Windows: the installer
-      # for the Tauri versions (0.7.6 and older look for the first two), the program file for
-      # the native ones. There is no latest.yml any more: the Electron versions (0.3) would
-      # lose their library here, which only the Tauri versions knew how to bring over.
-      - name: Put them into a draft release with latest.json
-        id: draft
+      - name: Add them to the release
         shell: bash
+        run: gh release upload "$TAG" --clobber out/*.exe out/*.sig
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EXE: ${{ steps.native.outputs.exe }}
-          INSTALLER: ${{ steps.native.outputs.installer }}
-        run: |
-          set -euo pipefail
-          node -e '
-            const fs = require("fs"), path = require("path");
-            const base = "https://github.com/" + process.env.GITHUB_REPOSITORY + "/releases/download/" + process.env.GITHUB_REF_NAME + "/";
-            const entry = (f) => ({ signature: fs.readFileSync(f + ".sig", "utf8").trim(), url: base + path.basename(f) });
-            const setup = entry(process.env.INSTALLER);
-            fs.writeFileSync("latest.json", JSON.stringify({
-              version: process.env.GITHUB_REF_NAME.slice(1), notes: "", pub_date: new Date().toISOString(),
-              platforms: { "windows-x86_64": setup, "windows-x86_64-nsis": setup, "windows-x86_64-native": entry(process.env.EXE) },
-            }, null, 2));'
-          cat latest.json
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "EvPlayer ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md out/*.exe out/*.sig latest.json
-          ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" --jq "[.[] | select(.draft and .tag_name == \"$GITHUB_REF_NAME\")][0].id")
-          [ -n "$ID" ] || { echo "the draft is not listed"; exit 1; }
-          echo "release_id=$ID" >> "$GITHUB_OUTPUT"
+          TAG: ${{ needs.draft.outputs.tag }}
 
-  # the other computers, added to the same draft one after another (each adds its line to
-  # latest.json, so they must not write it at the same time)
   desktop:
-    needs: windows
+    needs: draft
     strategy:
-      max-parallel: 1
       matrix:
         include:
           - name: Linux x64
             runner: ubuntu-22.04
-            args: --bundles deb,rpm,appimage
           - name: Linux ARM
             runner: ubuntu-22.04-arm
-            args: --bundles deb,rpm,appimage
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: System libraries for Tauri
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf file
       - uses: pnpm/action-setup@v4
         with:
@@ -113,51 +124,28 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           key: ${{ matrix.name }}
       - run: pnpm install --frozen-lockfile
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build the packages, signed for the updater
+        run: pnpm tauri build --bundles deb,rpm,appimage
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        with:
-          releaseId: ${{ needs.windows.outputs.release_id }}
-          args: ${{ matrix.args }}
-          includeUpdaterJson: true
-
-  publish:
-    needs: [windows, desktop]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check every file landed in the release, then publish it
+      - name: Add them to the release
         shell: bash
         run: |
-          FILES=$(gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')
-          echo "$FILES"
-          need() { echo "$FILES" | grep -Eq "$1" || { echo "missing: $2"; exit 1; }; }
-          need '_x64-setup\.exe$' "the Windows installer"
-          need 'native-x64\.exe$' "the Windows program file"
-          need '_amd64\.AppImage$' "the Linux x64 AppImage"
-          need '_aarch64\.AppImage$' "the Linux ARM AppImage"
-          need '_amd64\.deb$' "the Linux x64 .deb"
-          need '_arm64\.deb$' "the Linux ARM .deb"
-          need '^latest\.json$' "latest.json"
-          gh release download "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" -p latest.json -O latest.json
-          for p in windows-x86_64 windows-x86_64-nsis windows-x86_64-native linux-x86_64 linux-aarch64; do
-            jq -e --arg p "$p" '[.platforms | keys[] | select(startswith($p))] | length > 0' latest.json > /dev/null || { echo "latest.json has no $p"; cat latest.json; exit 1; }
-          done
-          gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --draft=false --latest
+          cd src-tauri/target/release/bundle
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber deb/*.deb{,.sig} rpm/*.rpm{,.sig} appimage/*.AppImage{,.sig}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.draft.outputs.tag }}
 
   # the phone version: the same release gets an APK (the phone app offers it as an update)
   android:
-    needs: publish
+    needs: draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -203,15 +191,46 @@ jobs:
         shell: bash
         run: |
           APK=$(ls src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk | head -1)
-          cp "$APK" "EvPlayer-${GITHUB_REF_NAME#v}.apk"
-          gh release upload "$GITHUB_REF_NAME" "EvPlayer-${GITHUB_REF_NAME#v}.apk" --clobber
+          cp "$APK" "EvPlayer-$VERSION.apk"
+          gh release upload "$TAG" "EvPlayer-$VERSION.apk" --clobber
         env:
+          TAG: ${{ needs.draft.outputs.tag }}
+          VERSION: ${{ needs.draft.outputs.version }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    needs: [draft, page-tests, native-tests, windows, desktop, android]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.draft.outputs.tag }}
+      VERSION: ${{ needs.draft.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write latest.json and check every file landed in the release
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" -p '*.sig' -D signatures
+          node packaging/latest-json.mjs signatures "$VERSION" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          gh release upload "$TAG" latest.json --clobber
+          FILES=$(gh release view "$TAG" --json assets -q '.assets[].name')
+          echo "$FILES"
+          for f in $(jq -r '.platforms[].url | split("/") | last' latest.json | sort -u) "EvPlayer-$VERSION.apk" latest.json; do
+            grep -Fxq "$f" <<< "$FILES" || { echo "missing: $f"; exit 1; }
+          done
+      - name: Publish it
+        if: github.event_name == 'push'
+        run: gh release edit "$TAG" --draft=false --latest
+      - name: Delete the rehearsal's draft
+        if: github.event_name == 'workflow_dispatch'
+        run: gh release delete "$TAG" --yes
 
   # Arch Linux: the x64 .deb of this release, made into a pacman package with makepkg (Arch
   # images are x64 only; Arch Linux ARM builds the attached PKGBUILD itself)
   arch:
     needs: publish
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
