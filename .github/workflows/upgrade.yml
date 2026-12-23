@@ -1,0 +1,40 @@
+name: Upgrade from 0.7.6
+
+# An installed 0.7.6 (Tauri) is updated to the native player on a clean Windows, and has to keep
+# its library. Runs only when the author starts it, on the installer a Check run has built:
+# `gh workflow run upgrade.yml --ref <branch> -f check_run=<id of that run>`
+on:
+  workflow_dispatch:
+    inputs:
+      check_run:
+        description: "Id of the Check run whose installer to try"
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [storage, newest]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: EvPlayer-test-installer
+          path: out
+          run-id: ${{ inputs.check_run }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Update an installed 0.7.6
+        shell: pwsh
+        run: ./packaging/windows/test-upgrade.ps1 -Installer (Get-Item out/*-setup.exe) -Exe (Get-Item out/*-native-x64.exe) -Case ${{ matrix.case }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-${{ matrix.case }}
+          path: "*.png"
+          if-no-files-found: ignore
