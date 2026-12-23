@@ -185,4 +185,9 @@ jobs:
         shell: bash
         run: |
           export NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
-          pnpm tauri android build --apk --debug --target aarch64
+          # Maven Central turns the runners away now and then (429): try again a little later
+          for n in 1 2 3; do
+            if pnpm tauri android build --apk --debug --target aarch64; then break; fi
+            [ "$n" -lt 3 ] || exit 1
+            sleep 60
+          done
