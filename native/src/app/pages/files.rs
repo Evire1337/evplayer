@@ -66,6 +66,12 @@ struct Found {
     at: Vec<usize>,
 }
 
+/// Newest first, as they come. The songs of a folder are often added in the same instant, and
+/// those came in another order at every start: they go by their place on the disk.
+fn steady(records: &mut [crate::library::LocalTrackRecord]) {
+    records.sort_by(|a, b| b.added_at.cmp(&a.added_at).then_with(|| a.path.cmp(&b.path)));
+}
+
 fn find(all: &[Track], q: &str) -> Found {
     let at: Vec<usize> = (0..all.len()).filter(|&i| format!("{} {}", all[i].title, all[i].artist_line()).to_lowercase().contains(q)).collect();
     Found { tracks: at.iter().map(|&i| all[i].clone()).collect(), at }
@@ -75,7 +81,8 @@ impl App {
     pub fn files(&mut self, ui: &mut Ui) {
         let library = self.library.clone();
         let data = self.pages.files.all.get(self.shared.stamp, || {
-            let records = library.list();
+            let mut records = library.list();
+            steady(&mut records);
             AllFiles { tracks: records.iter().map(track_of).collect(), labels: records.iter().map(format_label).collect(), folders: library.folders() }
         });
         let AllFiles { tracks: all, folders, labels } = &*data;
@@ -249,6 +256,14 @@ mod tests {
         r.lossless = Some(false);
         r.bitrate = Some(320_000);
         assert_eq!(format_label(&r), "MP3 · 320 кбит/с");
+    }
+
+    #[test]
+    fn songs_added_together_keep_one_order() {
+        let song = |path: &str, at: &str| crate::library::LocalTrackRecord { path: path.into(), added_at: at.into(), ..record() };
+        let mut l = [song("b", "1"), song("c", "2"), song("a", "1")];
+        steady(&mut l);
+        assert_eq!(l.each_ref().map(|r| r.path.as_str()), ["c", "a", "b"]);
     }
 
     #[test]
