@@ -344,8 +344,15 @@ pub const SMART: [(&str, &str, &str, f32); 4] = [
 
 /// the playlists that fill themselves from your listening
 pub fn smart(kind: &str, liked: &[Track], limit: usize) -> Vec<Track> {
-    // the likes are part of the answer for "liked_rare": their count marks a change
-    let key = format!("{kind}|{limit}|{}", liked.len());
+    // the likes are part of the answer for "liked_rare": which they are, not only how many (one
+    // song liked and another unliked is a change too)
+    let likes = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        liked.iter().for_each(|t| t.id.hash(&mut h));
+        h.finish()
+    };
+    let key = format!("{kind}|{limit}|{likes}");
     if let Some(v) = memo(|m| m.smart.get(&key).cloned()) {
         return v;
     }
