@@ -391,6 +391,13 @@ impl ApplicationHandler<Event> for Shell {
             .with_decorations(false)
             .with_window_icon(window_icon())
             .with_visible(false);
+        // the large icon is a separate one (taskbar, Alt+Tab): from the program file, in the
+        // size this screen asks for
+        #[cfg(windows)]
+        let attrs = {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            attrs.with_taskbar_icon(Icon::from_resource(1, None).ok())
+        };
         let window = Rc::new(match el.create_window(attrs) {
             Ok(w) => w,
             Err(e) => {

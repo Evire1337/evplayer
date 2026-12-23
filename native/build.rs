@@ -10,6 +10,13 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=/SUBSYSTEM:WINDOWS");
             println!("cargo:rustc-link-arg-bins=/ENTRY:mainCRTStartup");
         }
+        // the icon and the name Windows shows for the program: on the taskbar, in Explorer, on
+        // shortcuts, in the Task Manager and the volume mixer
+        let icon = "../src-tauri/icons/icon.ico";
+        println!("cargo:rerun-if-changed={icon}");
+        let mut about = winresource::WindowsResource::new();
+        about.set_icon_with_id(icon, "1").set("ProductName", "EvPlayer").set("FileDescription", "EvPlayer").set("OriginalFilename", "EvPlayer.exe");
+        about.compile().expect("the program's icon and version");
     }
     println!("cargo:rerun-if-changed=build.rs");
 }

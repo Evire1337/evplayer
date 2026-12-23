@@ -61,6 +61,10 @@ memmap2 = "0.9"
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Foundation", "Media", "Media_Control", "Foundation", "Storage_Streams", "Win32_System_WinRT", "Win32_UI_Shell"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Com", "Win32_UI_Controls_Dialogs", "Win32_UI_Controls", "Win32_UI_Shell_Common"] }
 
+[build-dependencies]
+# the icon and the version in the program file
+winresource = "0.1"
+
 [profile.release]
 codegen-units = 1
 lto = true
