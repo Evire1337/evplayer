@@ -86,6 +86,11 @@ fn with<R>(f: impl FnOnce(&mut Data) -> R) -> R {
     f(d)
 }
 
+/// look at everything on record (the year in review)
+pub fn read<R>(f: impl FnOnce(&Data) -> R) -> R {
+    with(|d| f(d))
+}
+
 fn save(d: &Data) {
     crate::store::kv::write_plain(&crate::state::get().kv, KEY, d);
 }

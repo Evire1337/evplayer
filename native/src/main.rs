@@ -47,6 +47,7 @@ pub mod model;
 mod nettest;
 pub mod player;
 pub mod presence;
+pub mod recap;
 pub mod services;
 pub mod state;
 pub mod backup;
