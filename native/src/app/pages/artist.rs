@@ -1,11 +1,14 @@
 //! An artist's page and an album's or a service playlist's page (src/pages/ArtistPage.tsx,
 //! CollectionPage.tsx), with "save to the library" for albums and playlists.
 
+use std::sync::Arc;
+
 use egui::{vec2, Ui};
 
 use super::search::fmt_count;
 use super::home::plays_word;
 use super::Loaded;
+use crate::app::cache::{Memo, Stamp};
 use crate::app::App;
 use crate::model::{ArtistSummary, Track};
 use crate::services::{soundcloud, youtube};
@@ -37,7 +40,27 @@ pub struct CollectionData {
 
 #[derive(Default)]
 pub struct ArtistState {
-    data: Loaded<Result<ArtistData, String>>,
+    data: Loaded<Result<Arc<ArtistData>, String>>,
+    mine: Memo<(Stamp, String, bool), Mine>,
+}
+
+/// your own listening of an artist: how often each song of the page played, and all of them
+#[derive(Default)]
+struct Mine {
+    plays: std::collections::HashMap<String, u32>,
+    all: u32,
+}
+
+fn my_plays(a: &ArtistData) -> Mine {
+    let mut m = Mine::default();
+    for t in a.popular.iter().chain(a.tracks.iter()) {
+        if !m.plays.contains_key(&t.id) {
+            let n = crate::stats::plays_of(&t.id);
+            m.plays.insert(t.id.clone(), n);
+            m.all += n;
+        }
+    }
+    m
 }
 
 impl ArtistState {
@@ -48,7 +71,7 @@ impl ArtistState {
 
 #[derive(Default)]
 pub struct CollectionState {
-    data: Loaded<CollectionData>,
+    data: Loaded<Arc<CollectionData>>,
 }
 
 impl CollectionState {
@@ -131,24 +154,16 @@ impl App {
     pub fn artist(&mut self, ui: &mut Ui, id: &str) {
         let key = id.to_string();
         let library = self.library.clone();
-        let data = self.pages.artist.data.get(id, move || load_artist(key, library)).cloned();
+        let data = self.pages.artist.data.get(id, move || load_artist(key, library).map(Arc::new)).cloned();
         let fallback = id.strip_prefix("name:").unwrap_or("").to_string();
         let (a, loading, failed) = match data {
-            None => (ArtistData { name: fallback, ..Default::default() }, true, false),
-            Some(Err(_)) => (ArtistData { name: fallback, ..Default::default() }, false, true),
+            None => (Arc::new(ArtistData { name: fallback, ..Default::default() }), true, false),
+            Some(Err(_)) => (Arc::new(ArtistData { name: fallback, ..Default::default() }), false, true),
             Some(Ok(a)) => (a, false, false),
         };
         // your own listening of this artist (the statistics on this computer)
-        let mut seen = std::collections::HashSet::new();
-        let mut mine = 0;
-        let mut per_track = std::collections::HashMap::new();
-        for t in a.popular.iter().chain(a.tracks.iter()) {
-            if seen.insert(t.id.clone()) {
-                let n = crate::stats::plays_of(&t.id);
-                per_track.insert(t.id.clone(), n);
-                mine += n;
-            }
-        }
+        let stats = self.pages.artist.mine.get((self.shared.stamp, id.to_string(), loading || failed), || my_plays(&a));
+        let mine = stats.all;
         egui::ScrollArea::vertical().id_salt(("artist", id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 8.0);
             ui.add_space(8.0);
@@ -196,7 +211,7 @@ impl App {
             if !a.popular.is_empty() {
                 widgets::section(ui, "Популярное");
                 let notes: Vec<Option<String>> = a.popular.iter().map(|t| {
-                    let parts: Vec<String> = [t.plays.map(widgets::count), per_track.get(&t.id).filter(|n| **n > 0).map(|n| format!("{} {n}", crate::i18n::t("вы:")))].into_iter().flatten().collect();
+                    let parts: Vec<String> = [t.plays.map(widgets::count), stats.plays.get(&t.id).filter(|n| **n > 0).map(|n| format!("{} {n}", crate::i18n::t("вы:")))].into_iter().flatten().collect();
                     (!parts.is_empty()).then(|| parts.join(" · "))
                 }).collect();
                 self.plain_rows(ui, &a.popular, &notes, true, false);
@@ -232,7 +247,7 @@ impl App {
 
     pub fn collection(&mut self, ui: &mut Ui, id: &str) {
         let key = id.to_string();
-        let data = self.pages.collection.data.get(id, move || load_collection(key)).cloned();
+        let data = self.pages.collection.data.get(id, move || Arc::new(load_collection(key))).cloned();
         let Some(c) = data else { return App::loading(ui) };
         if let Some(e) = &c.error {
             return App::muted(ui, e);

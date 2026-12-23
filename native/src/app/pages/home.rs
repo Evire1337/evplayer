@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Ui};
 
-use super::covers::{self, hsl};
+use super::covers::{self, hsl, Kept, ListCard};
 use super::{Loaded, RETRY_AFTER};
+use crate::app::cache::{Memo, SmartList, Stamp};
 use crate::app::{App, Page};
 use crate::model::Track;
 use crate::state;
@@ -23,6 +24,21 @@ pub struct HomeState {
     new_from: Loaded<Arc<Vec<Track>>>,
     /// "Ваш топ-10": week, month, all time
     pub top_range: usize,
+    recent: Memo<Stamp, Recent>,
+    /// the artists met most in the likes, as the key of "Новое у ваших исполнителей"
+    artists: Memo<Stamp, String>,
+}
+
+/// "Недавно слушали", newest first
+struct Recent {
+    items: Vec<RecentItem>,
+    songs: Vec<Track>,
+}
+
+enum RecentItem {
+    /// by its place among the songs
+    Song(usize),
+    List(ListCard),
 }
 
 impl HomeState {
@@ -128,68 +144,32 @@ impl App {
     /// "Недавно слушали": playlists and albums stand for the songs played from them, other songs
     /// show on their own; the newest first, twenty at most
     fn recent(&mut self, ui: &mut Ui) {
-        let (sources, entries) = {
-            let h = state::get().history.lock().unwrap();
-            (h.sources.clone(), h.entries.clone())
-        };
-        let shown: std::collections::HashSet<String> = sources.iter().map(|s| s.source.key()).collect();
-        enum Item<'a> {
-            Source(&'a crate::store::state::PlaySource),
-            Song(&'a Track),
-        }
-        let mut items: Vec<(&str, Item)> = sources.iter().map(|s| (s.played_at.as_str(), Item::Source(&s.source))).collect();
-        items.extend(entries.iter().filter(|e| e.from.as_ref().is_none_or(|f| !shown.contains(f))).map(|e| (e.played_at.as_str(), Item::Song(&e.track))));
-        items.sort_by(|a, b| b.0.cmp(a.0));
-        items.truncate(20);
-        if items.is_empty() {
+        let smart = self.smart_lists();
+        let recent = self.pages.home.recent.get(self.shared.stamp, || recent_items(&smart));
+        if recent.items.is_empty() {
             return;
         }
-        let songs: Vec<Track> = items.iter().filter_map(|i| if let Item::Song(t) = i.1 { Some((*t).clone()) } else { None }).collect();
         widgets::section(ui, "Недавно слушали");
         let w = 172.0;
-        let lib = state::get().library.read().unwrap().clone();
-        let liked: Vec<Track> = lib.likes.iter().map(|l| l.track.clone()).collect();
         egui::ScrollArea::horizontal().id_salt("recent").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-                let mut song_i = 0;
-                for (_, item) in &items {
+                for item in &recent.items {
                     match item {
-                        Item::Song(t) => {
+                        RecentItem::Song(i) => {
+                            let t = &recent.songs[*i];
                             let src = crate::ui::images::artwork_of(t);
                             let r = widgets::card(ui, &mut self.images, src.as_deref(), &t.title, &t.artist_line(), w, false);
                             if r.clicked() {
-                                self.play_list(&songs, song_i, None);
+                                self.play_list(&recent.songs, *i, None);
                             }
                             if r.secondary_clicked() {
-                                self.menu = Some(crate::app::Menu { track: (*t).clone(), at: ui.ctx().pointer_latest_pos().unwrap_or(r.rect.center()), playlist_item: None, queue_index: None, sub: false, files_page: false });
+                                self.menu = Some(crate::app::Menu { track: t.clone(), at: ui.ctx().pointer_latest_pos().unwrap_or(r.rect.center()), playlist_item: None, queue_index: None, sub: false, files_page: false });
                             }
-                            song_i += 1;
                         }
-                        Item::Source(s) => {
-                            let id = s.id.clone().unwrap_or_default();
-                            let r = match s.page.as_str() {
-                                "playlist" if id == "likes" => (covers::card(ui, &mut self.images, &covers::Cover::Liked, w, &crate::i18n::t("Понравившиеся"), &crate::i18n::tracks(lib.likes.len())), Page::Playlist(id)),
-                                "playlist" => {
-                                    let Some(p) = lib.playlists.iter().find(|p| p.id == id) else { continue };
-                                    let tracks: Vec<Track> = p.items.iter().take(40).map(|i| i.track.clone()).collect();
-                                    let sub = format!("{} · {}", crate::i18n::t("Плейлист"), crate::i18n::tracks(p.items.len()));
-                                    (covers::card(ui, &mut self.images, &covers::Cover::Playlist { icon: p.icon.as_deref(), tracks: &tracks }, w, &p.title, &sub), Page::Playlist(id))
-                                }
-                                "smart" => {
-                                    let Some((_, title, _, hue)) = crate::stats::SMART.iter().find(|x| x.0 == id) else { continue };
-                                    let tracks = crate::stats::smart(&id, &liked, 100);
-                                    (covers::card(ui, &mut self.images, &covers::Cover::Smart { hue: *hue, tracks: &tracks }, w, &crate::i18n::t(title), &crate::i18n::t("Собрано для вас")), Page::Playlist(format!("smart:{id}")))
-                                }
-                                "files" => (covers::card(ui, &mut self.images, &covers::Cover::Files, w, &crate::i18n::t("Мои файлы"), &crate::i18n::t("С компьютера")), Page::Files),
-                                // an album or a playlist on a service; the kind as the page wrote it ("Плейлист · SoundCloud")
-                                _ => (
-                                    covers::card(ui, &mut self.images, &covers::Cover::Playlist { icon: s.cover.as_deref(), tracks: &[] }, w, s.title.as_deref().unwrap_or(&crate::i18n::t("Плейлист")), &crate::i18n::t(s.kind.as_deref().unwrap_or("Плейлист"))),
-                                    Page::Collection(id),
-                                ),
-                            };
-                            if r.0.clicked() {
-                                self.go(r.1);
+                        RecentItem::List(c) => {
+                            if covers::card(ui, &mut self.images, &c.cover.cover(), w, &c.title, &c.sub).clicked() {
+                                self.go(c.page.clone());
                             }
                         }
                     }
@@ -249,12 +229,20 @@ impl App {
     /// "Новое у ваших исполнителей": the artists met most in your likes and their newest songs
     /// you have not liked yet (newFromArtists.ts)
     fn new_from_artists(&mut self, ui: &mut Ui) {
-        let likes: Vec<Track> = state::get().library.read().unwrap().likes.iter().map(|l| l.track.clone()).collect();
-        if likes.is_empty() {
+        // asked for again when the artists change, not with every like
+        let key = self.pages.home.artists.get(self.shared.stamp, || {
+            let lib = state::get().library.read().unwrap();
+            let artists = top_liked_artists(lib.likes.iter().map(|l| &l.track), MAX_ARTISTS);
+            artists.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(",")
+        });
+        if key.is_empty() {
             return;
         }
-        let key = likes.len().to_string();
-        let Some(tracks) = self.pages.home.new_from.keeping(&key, move || Arc::new(new_from_artists(&likes))).cloned() else { return };
+        let answer = self.pages.home.new_from.keeping(&key, || {
+            let likes: Vec<Track> = state::get().library.read().unwrap().likes.iter().map(|l| l.track.clone()).collect();
+            Arc::new(new_from_artists(&likes))
+        });
+        let Some(tracks) = answer.cloned() else { return };
         if tracks.is_empty() {
             return;
         }
@@ -268,9 +256,8 @@ impl App {
 impl App {
     /// "Собрано для вас": the smart playlists that have songs
     fn smart_row(&mut self, ui: &mut Ui) {
-        let liked: Vec<Track> = state::get().library.read().unwrap().likes.iter().map(|l| l.track.clone()).collect();
-        let lists: Vec<(&str, &str, f32, Vec<Track>)> = crate::stats::SMART.iter().map(|(k, title, _, hue)| (*k, *title, *hue, crate::stats::smart(k, &liked, 100))).filter(|l| !l.3.is_empty()).collect();
-        if lists.is_empty() {
+        let lists = self.smart_lists();
+        if lists.iter().all(|l| l.tracks.is_empty()) {
             return;
         }
         widgets::section(ui, "Собрано для вас");
@@ -278,9 +265,9 @@ impl App {
         egui::ScrollArea::horizontal().id_salt("smart").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-                for (kind, title, hue, tracks) in &lists {
-                    if self.smart_card(ui, w, *hue, &crate::i18n::t(title), &crate::i18n::tracks(tracks.len()), tracks).clicked() {
-                        self.go(Page::Playlist(format!("smart:{kind}")));
+                for l in lists.iter().filter(|l| !l.tracks.is_empty()) {
+                    if self.smart_card(ui, w, l.hue, &crate::i18n::t(l.title), &crate::i18n::tracks(l.tracks.len()), &l.tracks).clicked() {
+                        self.go(Page::Playlist(format!("smart:{}", l.kind)));
                     }
                 }
             });
@@ -440,8 +427,57 @@ pub fn plays_word(n: u32) -> String {
     format!("{n} {w}")
 }
 
+/// the items of "Недавно слушали" from the history
+fn recent_items(smart: &[SmartList]) -> Recent {
+    let t = crate::i18n::t;
+    let h = state::get().history.lock().unwrap();
+    let lib = state::get().library.read().unwrap();
+    let shown: std::collections::HashSet<String> = h.sources.iter().map(|s| s.source.key()).collect();
+    enum From<'a> {
+        Source(&'a crate::store::state::PlaySource),
+        Song(&'a Track),
+    }
+    let mut all: Vec<(&str, From)> = h.sources.iter().map(|s| (s.played_at.as_str(), From::Source(&s.source))).collect();
+    all.extend(h.entries.iter().filter(|e| e.from.as_ref().is_none_or(|f| !shown.contains(f))).map(|e| (e.played_at.as_str(), From::Song(&e.track))));
+    all.sort_by(|a, b| b.0.cmp(a.0));
+    all.truncate(20);
+    let mut out = Recent { items: Vec::new(), songs: Vec::new() };
+    for (_, item) in all {
+        let s = match item {
+            From::Song(t) => {
+                out.items.push(RecentItem::Song(out.songs.len()));
+                out.songs.push(t.clone());
+                continue;
+            }
+            From::Source(s) => s,
+        };
+        let id = s.id.clone().unwrap_or_default();
+        let card = match s.page.as_str() {
+            "playlist" if id == "likes" => ListCard { cover: Kept::Liked, title: t("Понравившиеся"), sub: crate::i18n::tracks(lib.likes.len()), page: Page::Playlist(id) },
+            "playlist" => {
+                let Some(p) = lib.playlists.iter().find(|p| p.id == id) else { continue };
+                ListCard { cover: covers::of_playlist(p), title: p.title.clone(), sub: format!("{} · {}", t("Плейлист"), crate::i18n::tracks(p.items.len())), page: Page::Playlist(id) }
+            }
+            "smart" => {
+                let Some(l) = smart.iter().find(|l| l.kind == id) else { continue };
+                ListCard { cover: Kept::Smart { hue: l.hue, arts: covers::arts_of(&l.tracks) }, title: t(l.title), sub: t("Собрано для вас"), page: Page::Playlist(format!("smart:{id}")) }
+            }
+            "files" => ListCard { cover: Kept::Files, title: t("Мои файлы"), sub: t("С компьютера"), page: Page::Files },
+            // an album or a playlist on a service; the kind as the page wrote it ("Плейлист · SoundCloud")
+            _ => ListCard {
+                cover: Kept::Playlist { icon: s.cover.clone(), arts: vec![] },
+                title: s.title.clone().unwrap_or_else(|| t("Плейлист")),
+                sub: t(s.kind.as_deref().unwrap_or("Плейлист")),
+                page: Page::Collection(id),
+            },
+        };
+        out.items.push(RecentItem::List(card));
+    }
+    out
+}
+
 /// the artists met most in the likes (only those a service knows), as topLikedArtists
-pub fn top_liked_artists(likes: &[Track], limit: usize) -> Vec<(String, String)> {
+pub fn top_liked_artists<'a>(likes: impl IntoIterator<Item = &'a Track>, limit: usize) -> Vec<(String, String)> {
     let mut counts: Vec<(String, String, usize)> = Vec::new();
     for t in likes {
         for a in &t.artists {
@@ -461,10 +497,10 @@ pub fn top_liked_artists(likes: &[Track], limit: usize) -> Vec<(String, String)>
 
 /// the answer kept half an hour, unless "Ответы сервисов" are not to be kept
 static NEW_FROM: Mutex<Option<(String, Instant, Vec<Track>)>> = Mutex::new(None);
+const MAX_ARTISTS: usize = 8;
 const NEW_FROM_TTL: Duration = Duration::from_secs(30 * 60);
 
 fn new_from_artists(likes: &[Track]) -> Vec<Track> {
-    const MAX_ARTISTS: usize = 8;
     const PER_ARTIST: usize = 2;
     let artists = top_liked_artists(likes, MAX_ARTISTS);
     let key = artists.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(",");

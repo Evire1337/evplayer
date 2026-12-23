@@ -425,7 +425,8 @@ impl App {
         let inner = Rect::from_min_max(rect.min + vec2(20.0, 20.0), rect.max - vec2(14.0, 20.0));
         let mut q = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
         q.spacing_mut().item_spacing.y = 12.0;
-        let (queue, index) = (self.view.queue.clone(), self.view.index);
+        let view = self.view.clone();
+        let (queue, index) = (&view.queue, view.index);
         let upcoming = queue.len().saturating_sub(index + 1).min(60);
         let first = index.saturating_sub(PLAYED_SHOWN);
         let end = (index + 61).min(queue.len());

@@ -3,6 +3,8 @@
 //! queries are kept as the page keeps them (evplayer.searchHistory.v1): a query goes in when
 //! Enter is pressed or when its results stayed on screen a moment.
 
+use std::sync::Arc;
+
 use egui::{pos2, vec2, Align2, Color32, Rect, Stroke, Ui};
 
 use super::kit;
@@ -43,9 +45,9 @@ pub struct SearchState {
     kind: usize,
     typed_at: Option<std::time::Instant>,
     asked: String,
-    results: Loaded<Results>,
+    results: Loaded<Arc<Results>>,
     /// the last results, shown dimmed while new ones load
-    last: Option<Results>,
+    last: Option<Arc<Results>>,
     /// when the shown results came in (for the history)
     shown_at: Option<(String, std::time::Instant)>,
 }
@@ -232,7 +234,7 @@ impl App {
             return;
         }
         let key = format!("{source}|{kind}|{asked}");
-        let fresh = st.results.get(&key, move || search(asked, source, kind)).cloned();
+        let fresh = st.results.get(&key, move || Arc::new(search(asked, source, kind))).cloned();
         let loading = fresh.is_none() || st.asked != q;
         if let Some(r) = &fresh {
             st.last = Some(r.clone());

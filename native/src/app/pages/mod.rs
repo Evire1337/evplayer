@@ -72,6 +72,9 @@ pub struct Pages {
     pub lyrics_hand: Option<std::time::Instant>,
     pub lyrics_y: f32,
     pub lyrics_laid: now::LaidLyrics,
+    /// what the open page worked out from the library
+    pub lists: library::Lists,
+    pub files: files::Lists,
     /// a row being dragged to a new place (useReorder)
     pub drag: Option<Drag>,
     /// «Далее» was last opened at this place and song (it opens at the current song again when another plays)
@@ -106,6 +109,9 @@ impl Pages {
         self.eq_menu = None;
         self.eq_dialog = None;
         self.drag = None;
+        // the lists of a page not open are only memory
+        self.lists = Default::default();
+        self.files = Default::default();
     }
 
     /// a page was opened: what failed to load on it before is asked for again
@@ -176,6 +182,9 @@ impl Pages {
     }
 }
 
+/// the playlist a list of songs is, and the item each row stands for
+pub type ItemOf<'a> = (&'a str, &'a dyn Fn(usize) -> Option<String>);
+
 /// whether a press on a song's row starts it (every list asks here): the first click, or with
 /// "Запуск двойным кликом" the second one. Without it the second click of a double click does
 /// nothing: it would pause the song the first has just started.
@@ -191,13 +200,13 @@ fn plays_on(by_double: bool, clicked: bool, again: bool) -> bool {
 impl App {
     /// a list of songs; pressing one plays the list from it
     /// `dated`: the notes are the dates songs were added, in their own column
-    pub fn track_list(&mut self, ui: &mut Ui, tracks: &[Track], source: Option<PlaySource>, playlist: Option<(&str, &[String])>, extra: &dyn Fn(usize) -> Option<String>, dated: bool) {
+    pub fn track_list(&mut self, ui: &mut Ui, tracks: &[Track], source: Option<PlaySource>, playlist: Option<ItemOf>, extra: &dyn Fn(usize) -> Option<String>, dated: bool) {
         self.track_list_full(ui, tracks, source, playlist, extra, dated, false, false);
     }
 
     /// a list of your own whose songs can be dragged to a new place: the move, when one was made
     #[allow(clippy::too_many_arguments)]
-    pub fn track_list_reorder(&mut self, ui: &mut Ui, tracks: &[Track], source: Option<PlaySource>, playlist: Option<(&str, &[String])>, extra: &dyn Fn(usize) -> Option<String>, dated: bool) -> Option<(usize, usize)> {
+    pub fn track_list_reorder(&mut self, ui: &mut Ui, tracks: &[Track], source: Option<PlaySource>, playlist: Option<ItemOf>, extra: &dyn Fn(usize) -> Option<String>, dated: bool) -> Option<(usize, usize)> {
         self.track_list_full(ui, tracks, source, playlist, extra, dated, false, true)
     }
 
@@ -207,9 +216,9 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn track_list_full(&mut self, ui: &mut Ui, tracks: &[Track], source: Option<PlaySource>, playlist: Option<(&str, &[String])>, extra: &dyn Fn(usize) -> Option<String>, dated: bool, badge: bool, reorder: bool) -> Option<(usize, usize)> {
+    fn track_list_full(&mut self, ui: &mut Ui, tracks: &[Track], source: Option<PlaySource>, playlist: Option<ItemOf>, extra: &dyn Fn(usize) -> Option<String>, dated: bool, badge: bool, reorder: bool) -> Option<(usize, usize)> {
         let current = self.view.current().map(|t| t.id.clone());
-        let lib_likes: std::collections::HashSet<String> = state::get().library.read().unwrap().likes.iter().map(|l| l.track.id.clone()).collect();
+        let liked = self.liked_ids();
         self.mark_kept();
         // only the rows on screen are laid out: a playlist of thousands costs as much as a short one
         let row_h = 62.0 + ui.spacing().item_spacing.y;
@@ -218,7 +227,7 @@ impl App {
             for i in range {
                 let t = &tracks[i];
                 let e = extra(i);
-                let out = widgets::track_row_full(ui, &mut self.images, t, current.as_deref() == Some(t.id.as_str()), lib_likes.contains(&t.id), e.as_deref(), None, dated, badge);
+                let out = widgets::track_row_full(ui, &mut self.images, t, current.as_deref() == Some(t.id.as_str()), liked.contains(&t.id), e.as_deref(), None, dated, badge);
                 if reorder {
                     self.pages.reorder_row(ui, "tracks", i, &out.response);
                 }
@@ -230,20 +239,13 @@ impl App {
                 }
                 if out.menu {
                     let at = ui.ctx().pointer_latest_pos().unwrap_or(out.response.rect.center());
-                    let item = playlist.and_then(|(pid, items)| items.get(i).map(|item| (pid.to_string(), item.clone())));
+                    let item = playlist.and_then(|(pid, items)| items(i).map(|item| (pid.to_string(), item)));
                     self.menu = Some(Menu { track: t.clone(), at, playlist_item: item, queue_index: None, sub: false, files_page: false });
                 }
             }
         });
         widgets::set_row_drag(false);
         if reorder { self.pages.reorder_end(ui.ctx(), "tracks") } else { None }
-    }
-
-    /// the offline marks of the song rows drawn next
-    pub fn mark_kept(&self) {
-        let saved = self.downloads.saved().into_iter().map(|e| e.id).collect();
-        let s = self.downloads.status();
-        widgets::set_kept(saved, s.running.into_keys().collect());
     }
 
     /// a row of cards that scrolls sideways
@@ -471,7 +473,7 @@ impl App {
                 self.toast("Скачиваю для офлайн");
             }
             Some(A::Forget) => {
-                self.downloads.remove(std::slice::from_ref(&track.id));
+                self.forget_saved(std::slice::from_ref(&track.id));
                 self.toast("Копия для офлайн удалена");
             }
             Some(A::Copy) => {
@@ -505,7 +507,10 @@ impl App {
                 }
             }
             Some(A::Tags) => self.open_tag_editor(&track),
-            Some(A::Unfile) => self.library.remove(std::slice::from_ref(&track.id)),
+            Some(A::Unfile) => {
+                self.library.remove(std::slice::from_ref(&track.id));
+                crate::app::cache::files_changed();
+            }
             Some(A::AddTo) | None => {}
         }
         let pointer = ctx.input(|i| i.pointer.interact_pos());
@@ -524,7 +529,7 @@ impl App {
 
     pub fn dialogs(&mut self, ctx: &egui::Context) {
         // what is saved, for the offline dialog's counts
-        let saved: std::collections::HashSet<String> = if matches!(self.dialog, Some(Dialog::Download { .. })) { self.downloads.saved().into_iter().map(|e| e.id).collect() } else { Default::default() };
+        let saved = self.saved_now();
         let Some(d) = &mut self.dialog else { return };
         let mut done = false;
         let mut apply: Option<Box<dyn FnOnce(&mut App)>> = None;
@@ -644,7 +649,7 @@ impl App {
                     ui.add_space(8.0);
                     let kept_lists = crate::keep::get().lists;
                     let rows: Vec<(String, usize, usize)> = crate::keep::all_scopes().into_iter().map(|s| {
-                        let (total, kept) = crate::keep::status(&s, &saved);
+                        let (total, kept) = crate::keep::status(&s, &saved.ids);
                         (s, total, kept)
                     }).filter(|r| r.1 > 0).collect();
                     if rows.is_empty() {
@@ -686,7 +691,7 @@ impl App {
                         *follow = v;
                     }
                     ui.add_space(10.0);
-                    let missing = crate::keep::tracks_of(picked).iter().filter(|t| !saved.contains(&t.id)).count();
+                    let missing = crate::keep::tracks_of(picked).iter().filter(|t| !saved.ids.contains(&t.id)).count();
                     ui.horizontal(|ui| {
                         let label = if picked.is_empty() { crate::i18n::t("Скачать") } else if missing > 0 { format!("{} {}", crate::i18n::t("Скачать"), crate::i18n::tracks(missing)) } else { crate::i18n::t("Сохранить выбор") };
                         if widgets::pill_button(ui, Some(ic::DOWNLOAD), &label, true).clicked() && !picked.is_empty() {
@@ -860,6 +865,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if widgets::pill_button(ui, None, "Сбросить", true).clicked() {
                             crate::stats::clear();
+                            crate::app::cache::stats_changed();
                             apply = Some(Box::new(|app: &mut App| {
                                 app.pages.data_usage = None;
                                 app.toast("Статистика сброшена");

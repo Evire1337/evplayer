@@ -7,6 +7,7 @@
 
 use egui::{pos2, vec2, Rect, Ui};
 
+use crate::app::cache::{Memo, Stamp};
 use crate::app::App;
 use crate::model::{Artist, Source, Track};
 use crate::store::state::PlaySource;
@@ -45,11 +46,39 @@ pub fn format_label(r: &crate::library::LocalTrackRecord) -> String {
     parts.join(" · ")
 }
 
+/// the page's lists, kept until the files change (and, for the filter, until it does)
+#[derive(Default)]
+pub struct Lists {
+    all: Memo<Stamp, AllFiles>,
+    found: Memo<(Stamp, String), Option<Found>>,
+}
+
+struct AllFiles {
+    tracks: Vec<Track>,
+    /// "FLAC · 24 бит / 96 кГц" of each
+    labels: Vec<String>,
+    folders: Vec<String>,
+}
+
+/// what the filter left: the songs and their places in the whole list
+struct Found {
+    tracks: Vec<Track>,
+    at: Vec<usize>,
+}
+
+fn find(all: &[Track], q: &str) -> Found {
+    let at: Vec<usize> = (0..all.len()).filter(|&i| format!("{} {}", all[i].title, all[i].artist_line()).to_lowercase().contains(q)).collect();
+    Found { tracks: at.iter().map(|&i| all[i].clone()).collect(), at }
+}
+
 impl App {
     pub fn files(&mut self, ui: &mut Ui) {
-        let records = self.library.list();
-        let folders = self.library.folders();
-        let all: Vec<Track> = records.iter().map(track_of).collect();
+        let library = self.library.clone();
+        let data = self.pages.files.all.get(self.shared.stamp, || {
+            let records = library.list();
+            AllFiles { tracks: records.iter().map(track_of).collect(), labels: records.iter().map(format_label).collect(), folders: library.folders() }
+        });
+        let AllFiles { tracks: all, folders, labels } = &*data;
         let source = PlaySource { page: "files".into(), id: None, title: None, cover: None, kind: None };
 
         // files dragged over the window: the page lights up where they will land (.is-dragging)
@@ -72,7 +101,7 @@ impl App {
                 ui.add_space((art - (4.0 * 26.0 + 56.0)).max(0.0));
                 ui.label(egui::RichText::new(crate::i18n::t("Ваши файлы").to_uppercase()).font(theme::medium(12.0)).color(theme::ink3()).extra_letter_spacing(1.0));
                 ui.label(egui::RichText::new(crate::i18n::t("Мои файлы")).font(theme::heavy(46.0)).color(INK));
-                let count = if records.is_empty() { crate::i18n::t("Пока пусто") } else { crate::i18n::tracks(records.len()) };
+                let count = if all.is_empty() { crate::i18n::t("Пока пусто") } else { crate::i18n::tracks(all.len()) };
                 ui.label(egui::RichText::new(format!("{count} · {}", crate::i18n::t("MP3, FLAC, M4A/AAC, OGG/Opus, WAV. Файлы остаются на месте — EvPlayer только читает их."))).font(theme::body(13.0)).color(theme::ink2()));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -103,7 +132,7 @@ impl App {
             let mut unwatch = None;
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for f in &folders {
+                for f in folders {
                     if folder_chip(ui, f) {
                         unwatch = Some(f.clone());
                     }
@@ -115,7 +144,7 @@ impl App {
             ui.add_space(14.0);
         }
 
-        if records.is_empty() {
+        if all.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| App::muted(ui, "Перетащите сюда файлы или папку с музыкой."));
             return;
@@ -127,12 +156,14 @@ impl App {
         self.pages.files_filter = filter;
         ui.add_space(12.0);
         let q = self.pages.files_filter.trim().to_lowercase();
-        let shown: Vec<usize> = (0..all.len()).filter(|&i| q.is_empty() || format!("{} {}", all[i].title, all[i].artist_line()).to_lowercase().contains(&q)).collect();
-        let tracks: Vec<Track> = shown.iter().map(|&i| all[i].clone()).collect();
-        let labels: Vec<String> = shown.iter().map(|&i| format_label(&records[i])).collect();
+        let found = self.pages.files.found.get((self.shared.stamp, q.clone()), || (!q.is_empty()).then(|| find(all, &q)));
+        let tracks = found.as_ref().as_ref().map_or(all.as_slice(), |f| &f.tracks);
         let before = self.menu.is_none();
-        let extra = move |i: usize| labels.get(i).cloned().filter(|s| !s.is_empty());
-        self.track_list(ui, &tracks, Some(source), None, &extra, false);
+        let extra = |i: usize| {
+            let i = found.as_ref().as_ref().map_or(Some(i), |f| f.at.get(i).copied())?;
+            labels.get(i).cloned().filter(|s| !s.is_empty())
+        };
+        self.track_list(ui, tracks, Some(source), None, &extra, false);
         // a file's menu opened here offers "Убрать из EvPlayer (файл останется)" too
         if before {
             if let Some(m) = self.menu.as_mut() {
@@ -158,6 +189,7 @@ impl App {
     pub fn save_tags(&mut self, id: &str, patch: crate::library::LocalTrackEdit) {
         let new_cover = patch.cover.is_some();
         let Some(rec) = self.library.update(id, patch) else { return };
+        crate::app::cache::files_changed();
         let fresh = track_of(&rec);
         crate::state::get().update_library(|l| {
             for like in l.likes.iter_mut().filter(|x| x.track.id == fresh.id) {
@@ -217,6 +249,14 @@ mod tests {
         r.lossless = Some(false);
         r.bitrate = Some(320_000);
         assert_eq!(format_label(&r), "MP3 · 320 кбит/с");
+    }
+
+    #[test]
+    fn the_filter_looks_at_title_and_artist_in_any_case() {
+        let song = |title: &str, artist: &str| Track { title: title.into(), artists: vec![Artist { id: String::new(), name: artist.into() }], ..Default::default() };
+        let f = find(&[song("Группа крови", "Кино"), song("Creep", "Radiohead"), song("КИНО", "x")], "кино");
+        assert_eq!(f.at, [0, 2]);
+        assert_eq!(f.tracks[1].title, "КИНО");
     }
 
     #[test]

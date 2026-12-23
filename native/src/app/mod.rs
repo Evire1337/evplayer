@@ -6,12 +6,14 @@
 //! plays on.
 
 pub mod actions;
+pub mod cache;
 pub mod keys;
 mod pages;
 pub use pages::now::sung_line;
 pub mod task;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -179,8 +181,9 @@ pub struct App {
     quitting: bool,
     started: Instant,
     pub first_frame: Option<Duration>,
-    /// the last view of the player, taken once per frame
-    pub view: View,
+    /// the last view of the player, taken once per frame (shared: it holds the whole queue)
+    pub view: Rc<View>,
+    pub shared: cache::Shared,
     pub tray: bool,
     /// "Позже" on the new version's toast
     pub update_dismissed: bool,
@@ -218,6 +221,7 @@ impl App {
         let offline = crate::offline::Offline::new(&data_dir);
         let resolver = crate::player::resolve::Resolver::new(library.clone(), offline.clone());
         let player = Player::new(resolver.clone(), || {
+            cache::player_changed();
             crate::events::repaint();
             crate::presence::changed();
         });
@@ -233,7 +237,7 @@ impl App {
         let keys = keys::Keys::new();
         // as the Tauri build: the watched folders catch up with what changed while it was
         // closed, then follow changes (one thread asleep on a channel; nothing for a picture)
-        let watcher = (!std::env::args().any(|a| a == "--snapshot")).then(|| crate::library::Watcher::start(library.clone(), crate::events::repaint));
+        let watcher = (!std::env::args().any(|a| a == "--snapshot")).then(|| crate::library::Watcher::start(library.clone(), cache::files_changed));
         Self {
             data_dir,
             player,
@@ -255,7 +259,8 @@ impl App {
             quitting: false,
             started,
             first_frame: None,
-            view: View::default(),
+            view: Default::default(),
+            shared: Default::default(),
             tray: false,
             update_dismissed: false,
             logo: None,
@@ -310,6 +315,7 @@ impl App {
         self.asleep = true;
         self.images.release_all();
         self.pages = std::mem::take(&mut self.pages).asleep();
+        self.sleep_shared();
         keys::RECORDING.store(false, std::sync::atomic::Ordering::Relaxed);
         self.logo = None;
         self.menu = None;
@@ -387,7 +393,7 @@ impl App {
             } else if skipped > 0 || folders.is_empty() {
                 toast_later(crate::i18n::t("В выбранном нет аудиофайлов"));
             }
-            crate::events::repaint();
+            cache::files_changed();
         });
     }
 
@@ -397,6 +403,7 @@ impl App {
         if let Some(w) = &self.watcher {
             w.unwatch(folder);
         }
+        cache::files_changed();
     }
 
     pub fn action(&mut self, a: Action) {
@@ -659,7 +666,7 @@ impl App {
 
     /// the songs saved for offline that the app knows the names of (likes, playlists, history)
     pub fn saved_tracks(&self) -> Vec<Track> {
-        let saved: std::collections::HashSet<String> = self.downloads.saved().into_iter().map(|e| e.id).collect();
+        let saved = self.saved_now();
         let lib = state::get().library.read().unwrap();
         let hist = state::get().history.lock().unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -667,7 +674,7 @@ impl App {
             .chain(lib.playlists.iter().flat_map(|p| p.items.iter().map(|i| &i.track)))
             .chain(hist.entries.iter().map(|e| &e.track))
             .chain(self.view.queue.iter())
-            .filter(|t| saved.contains(&t.id) && seen.insert(t.id.clone()))
+            .filter(|t| saved.ids.contains(&t.id) && seen.insert(t.id.clone()))
             .cloned()
             .collect()
     }
@@ -675,10 +682,6 @@ impl App {
     pub fn toast(&mut self, text: &str) {
         self.toasts.push(Toast { text: crate::i18n::t(text), until: Instant::now() + Duration::from_millis(3200) });
         crate::events::repaint();
-    }
-
-    pub fn is_liked(&self, id: &str) -> bool {
-        state::get().library.read().unwrap().is_liked(id)
     }
 
     /// the heart: as in the Tauri build, the heart itself shows the change (no toast)
@@ -699,7 +702,10 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         self.images.begin_frame(&ctx);
-        self.view = self.player.view();
+        self.refresh_view();
+        self.refresh_shared();
+        // the current song's row shows pause over its cover while it plays
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("evplayer-playing"), self.view.status == Status::Playing));
         if !self.dropped.is_empty() {
             let paths = std::mem::take(&mut self.dropped);
             self.add_local(paths);

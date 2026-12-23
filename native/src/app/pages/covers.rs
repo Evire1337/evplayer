@@ -16,14 +16,46 @@ pub const RADIUS: f32 = 24.0;
 pub enum Cover<'a> {
     Liked,
     Files,
-    /// a smart list: its hue and its songs
-    Smart { hue: f32, tracks: &'a [Track] },
+    /// a smart list: its hue and its songs' covers (arts_of)
+    Smart { hue: f32, arts: &'a [String] },
     /// a playlist: its own picture, else its songs' covers
-    Playlist { icon: Option<&'a str>, tracks: &'a [Track] },
+    Playlist { icon: Option<&'a str>, arts: &'a [String] },
+}
+
+/// a list's picture as a page keeps it between frames
+pub enum Kept {
+    Liked,
+    Files,
+    Smart { hue: f32, arts: Vec<String> },
+    Playlist { icon: Option<String>, arts: Vec<String> },
+}
+
+impl Kept {
+    pub fn cover(&self) -> Cover<'_> {
+        match self {
+            Kept::Liked => Cover::Liked,
+            Kept::Files => Cover::Files,
+            Kept::Smart { hue, arts } => Cover::Smart { hue: *hue, arts },
+            Kept::Playlist { icon, arts } => Cover::Playlist { icon: icon.as_deref(), arts },
+        }
+    }
+}
+
+/// a list as a card: its picture, name, line and where it leads
+pub struct ListCard {
+    pub cover: Kept,
+    pub title: String,
+    pub sub: String,
+    pub page: crate::app::Page,
+}
+
+/// a playlist of yours as its picture
+pub fn of_playlist(p: &crate::store::state::Playlist) -> Kept {
+    Kept::Playlist { icon: p.icon.clone(), arts: arts_of(p.items.iter().take(40).map(|i| &i.track)) }
 }
 
 /// the first four different covers of a list (the page dedups them too)
-pub fn arts_of(tracks: &[Track]) -> Vec<String> {
+pub fn arts_of<'a>(tracks: impl IntoIterator<Item = &'a Track>) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(4);
     for t in tracks {
         if let Some(a) = artwork_of(t) {
@@ -170,8 +202,7 @@ pub fn paint(ui: &Ui, images: &mut Images, cover: &Cover, rect: Rect, small: boo
             let s = sign(0.0, if rect.width() >= 200.0 { 64.0 } else { 48.0 });
             crate::ui::icons::paint(p, "folder", Rect::from_center_size(rect.center(), vec2(s, s)), Color32::WHITE);
         }
-        Cover::Smart { hue, tracks } => {
-            let arts = arts_of(tracks);
+        Cover::Smart { hue, arts } => {
             if arts.is_empty() {
                 // .smart-cover: linear-gradient(150deg, hsl(h 80% 62%), hsl(h 70% 18%)), a white sparkle 44
                 p.add(linear_gradient(rect, r, 150.0, &[(hsl(*hue, 0.8, 0.62, 1.0), 0.0), (hsl(*hue, 0.7, 0.18, 1.0), 1.0)]));
@@ -179,7 +210,7 @@ pub fn paint(ui: &Ui, images: &mut Images, cover: &Cover, rect: Rect, small: boo
                 crate::ui::icons::paint(p, "sparkle", Rect::from_center_size(rect.center(), vec2(s, s)), Color32::WHITE);
                 return;
             }
-            mosaic(ui, images, &arts, rect, r);
+            mosaic(ui, images, arts, rect, r);
             // .smart-badge: 26 at 8 from the corner (18 at 2 in the list), its own gradient
             let (d, inset, icon) = if small { (18.0, 2.0, 10.0) } else { (26.0, 8.0, 14.0) };
             let badge = Rect::from_min_size(pos2(rect.right() - inset - d, rect.bottom() - inset - d), vec2(d, d));
@@ -187,13 +218,12 @@ pub fn paint(ui: &Ui, images: &mut Images, cover: &Cover, rect: Rect, small: boo
             p.add(linear_gradient(badge, d / 2.0, 145.0, &[(hsl(*hue, 0.8, 0.6, 1.0), 0.0), (hsl(*hue, 0.7, 0.3, 1.0), 1.0)]));
             crate::ui::icons::paint(p, "sparkle", Rect::from_center_size(badge.center(), vec2(icon, icon)), Color32::WHITE);
         }
-        Cover::Playlist { icon, tracks } => {
+        Cover::Playlist { icon, arts } => {
             if let Some(i) = icon.filter(|i| !i.is_empty()) {
                 p.rect_filled(rect, r.round() as u8, rgba(0xeef7f4, 0.08));
                 picture(ui, images, i, rect, CornerRadius::same(r.round() as u8));
                 return;
             }
-            let arts = arts_of(tracks);
             if arts.is_empty() {
                 // .is-empty: the note, 36%, in the third ink
                 p.rect_filled(rect, r.round() as u8, rgba(0xeef7f4, 0.08));
@@ -201,7 +231,7 @@ pub fn paint(ui: &Ui, images: &mut Images, cover: &Cover, rect: Rect, small: boo
                 crate::ui::icons::paint(p, "music", Rect::from_center_size(rect.center(), vec2(s, s)), crate::ui::theme::ink3());
                 return;
             }
-            mosaic(ui, images, &arts, rect, r);
+            mosaic(ui, images, arts, rect, r);
         }
     }
 }
