@@ -115,11 +115,12 @@ EvPlayer — бесплатный музыкальный плеер. Ищет с
 
 ## Скачать
 
-Готовые установщики — в [последнем релизе](https://github.com/Evire1337/evplayer/releases/latest). Сейчас это Tauri-версия для Windows, Linux (в том числе Arch) и Android; нативная сборка для Windows скоро появится там же, а пока её можно собрать самому (ниже).
+Готовые установщики — в [последнем релизе](https://github.com/Evire1337/evplayer/releases/latest). С версии 0.8 на Windows это нативный плеер, на Linux (в том числе Arch) и Android — Tauri-версия. Установленная 0.7.6 для Windows обновится до нативной сама, библиотека переедет.
 
 | Система | Файл |
 |---|---|
-| Windows 10 / 11, 64 бит | `EvPlayer_x.y.z_x64-setup.exe` |
+| Windows 10 / 11, 64 бит | `EvPlayer_x.y.z_x64-setup.exe` — установщик |
+| Windows без установки | `EvPlayer-x.y.z-native-x64.exe` — тот же плеер одним файлом |
 | Linux x64 / ARM | `.AppImage` (обновляется сам), `.deb` или `.rpm` |
 | Arch Linux | `evplayer-bin-…pkg.tar.zst` или `PKGBUILD` из релиза |
 | Android 7+ | `EvPlayer-x.y.z.apk` |
@@ -197,12 +198,12 @@ This branch is the **native Windows build**: the whole player in **Rust**, no we
 - **Synced lyrics**, smart playlists, listening statistics with a year in review, a mini player above all windows, media keys, Discord status, "Listen together" sessions
 - **Import** from Spotify (links, account or data archive), Yandex Music, Deezer, YouTube, SoundCloud and VK
 
-Download the installers from the [latest release](https://github.com/Evire1337/evplayer/releases/latest) (currently the Tauri build for Windows, Linux and Android), or build the native one with `cargo build --release` in `native/`. If you like it, a ⭐ helps others find it.
+Download the installers from the [latest release](https://github.com/Evire1337/evplayer/releases/latest) (since 0.8 the native build on Windows, the Tauri one on Linux and Android), or build the native one with `cargo build --release` in `native/`. If you like it, a ⭐ helps others find it.
 
 ## Ветки
 
-- `native/rust` — нативная версия для Windows на Rust (эта ветка, следующая версия EvPlayer)
-- `tauri` — Windows, Linux и Android на Tauri (текущие релизы)
+- `native/rust` — эта ветка, из неё выходят релизы: нативная версия для Windows (`native/`), Linux и Android на Tauri (`src/`, `src-tauri/`)
+- `tauri` — прежняя Tauri-версия, до 0.7.6
 - `android` — тестовые сборки APK
 
 ## Участие
