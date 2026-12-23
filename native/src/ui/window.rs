@@ -94,6 +94,9 @@ fn backdrop_rests(focused: bool, playing: bool, fading: bool) -> bool {
     !focused && !playing && !fading
 }
 
+/// how often a window hidden behind another looks whether it can be seen again
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
 /// after this long out of sight the window lets go of the video card and its pages
 fn sleep_after() -> Duration {
     if crate::state::get().settings.read().unwrap().memory_saver {
@@ -260,9 +263,16 @@ impl Shell {
     /// the live background's next frame, if it moves now (or a new cover fades in)
     fn plan_animation(&mut self) {
         self.anim_at = match self.painter.as_ref() {
-            Some(Painter::Gpu(g)) if g.backdrop_used() && !backdrop_rests(self.focused, super::backdrop::mode().0, g.backdrop_fading()) => super::backdrop::next_frame(g.backdrop_fading()).map(|d| Instant::now() + d),
+            Some(Painter::Gpu(g)) if g.backdrop_used() && !backdrop_rests(self.focused, super::backdrop::mode().0, g.backdrop_fading()) => {
+                super::backdrop::next_frame(g.backdrop_fading()).map(|d| Instant::now() + if self.covered() { d.max(LOOK_AGAIN) } else { d })
+            }
             _ => None,
         };
+    }
+
+    /// music plays behind a game or a maximized browser: nobody sees the background move
+    fn covered(&self) -> bool {
+        !self.focused && self.window.as_ref().and_then(|w| hwnd(w)).is_some_and(covered)
     }
 
     /// a background frame: the video card draws it under the last interface frame
@@ -550,8 +560,12 @@ impl ApplicationHandler<Event> for Shell {
                     w.request_redraw();
                 }
             } else if self.anim_at.is_some_and(|t| t <= now) {
-                // only the background moves: the interface is not laid out again
-                self.animate();
+                if self.covered() {
+                    self.plan_animation();
+                } else {
+                    // only the background moves: the interface is not laid out again
+                    self.animate();
+                }
             }
             self.mini.tick(el);
         }
@@ -578,6 +592,72 @@ fn hwnd(window: &Window) -> Option<isize> {
         Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
         _ => None,
     }
+}
+
+/// left, top, right, bottom
+type Edges = (i32, i32, i32, i32);
+
+/// whether one of the windows above leaves nothing of `ours` to see
+fn hides(above: &[Edges], ours: Edges) -> bool {
+    above.iter().any(|w| w.0 <= ours.0 && w.1 <= ours.1 && w.2 >= ours.2 && w.3 >= ours.3)
+}
+
+/// Another window lies over the whole of this one. winit tells of that on other systems, not on
+/// Windows. Only a single solid window counts: see-through ones (the overlays of games and
+/// drivers) and "cloaked" ones, which Windows keeps open but does not show (another desktop, a
+/// sleeping Store app), hide nothing.
+#[cfg(windows)]
+fn covered(h: isize) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, WS_EX_LAYERED, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TRANSPARENT, WS_THICKFRAME,
+    };
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(hwnd: isize, attribute: u32, value: *mut u32, size: u32) -> i32;
+    }
+    const DWMWA_CLOAKED: u32 = 14;
+    // the grab border around a window with a frame is not drawn
+    const BORDER: i32 = 8;
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        let mut m: MONITORINFO = std::mem::zeroed();
+        m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetWindowRect(h as _, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(h as _, MONITOR_DEFAULTTONEAREST), &mut m) == 0 {
+            return false;
+        }
+        let mut ours = (r.left, r.top, r.right, r.bottom);
+        if IsZoomed(h as _) != 0 {
+            // a maximized window reaches a little past the screen and under the taskbar
+            let w = m.rcWork;
+            ours = (ours.0.max(w.left), ours.1.max(w.top), ours.2.min(w.right), ours.3.min(w.bottom));
+        }
+        let mut above = Vec::new();
+        let mut w = GetWindow(h as _, GW_HWNDPREV);
+        // the order may change while it is walked: never longer than this
+        for _ in 0..1000 {
+            if w.is_null() {
+                break;
+            }
+            let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+            if IsWindowVisible(w) != 0 && IsIconic(w) == 0 && ex & (WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP) == 0 {
+                let mut cloaked = 0u32;
+                DwmGetWindowAttribute(w as isize, DWMWA_CLOAKED, &mut cloaked, 4);
+                if cloaked == 0 && GetWindowRect(w, &mut r) != 0 {
+                    let b = if GetWindowLongW(w, GWL_STYLE) as u32 & WS_THICKFRAME != 0 && IsZoomed(w) == 0 { BORDER } else { 0 };
+                    above.push((r.left + b, r.top, r.right - b, r.bottom - b));
+                }
+            }
+            w = GetWindow(w, GW_HWNDPREV);
+        }
+        hides(&above, ours)
+    }
+}
+
+#[cfg(not(windows))]
+fn covered(_: isize) -> bool {
+    false
 }
 
 /// Minimized, as Windows has it. A minimized window hidden in the tray stops being "iconic"
@@ -675,6 +755,50 @@ mod tests {
         assert_eq!(paced(now, now.checked_sub(Duration::from_secs(1)), long), now);
         // drawn just now: when that one had its time
         assert_eq!(paced(now, Some(now), long), now + long);
+    }
+
+    #[test]
+    fn only_a_window_over_all_of_it_hides_the_player() {
+        let ours = (100, 100, 1380, 900);
+        assert!(hides(&[(0, 0, 1920, 1040)], ours));
+        assert!(hides(&[(0, 0, 50, 50), ours], ours));
+        // an edge sticks out
+        assert!(!hides(&[(0, 0, 1379, 1040)], ours));
+        assert!(!hides(&[], ours));
+    }
+
+    /// `cargo test covered_windows -- --ignored --nocapture`: looks at the windows open now and
+    /// opens none. Whatever is called covered must have nothing of itself under any point.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn covered_windows_show_no_point_of_themselves() {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetAncestor, GetWindowRect, IsIconic, IsWindowVisible, WindowFromPoint, GA_ROOT};
+        unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
+            (*(all as *mut Vec<isize>)).push(h as isize);
+            1
+        }
+        let mut all: Vec<isize> = Vec::new();
+        let (mut hidden, mut seen) = (0, 0);
+        unsafe {
+            EnumWindows(Some(each), &mut all as *mut _ as LPARAM);
+            for h in all {
+                let mut r: RECT = std::mem::zeroed();
+                if IsWindowVisible(h as _) == 0 || IsIconic(h as _) != 0 || GetWindowRect(h as _, &mut r) == 0 || r.right - r.left < 200 || r.bottom - r.top < 200 {
+                    continue;
+                }
+                let at = |i: i32, n: i32, a: i32, b: i32| a + 10 + (b - a - 20) * i / n;
+                let points = (0..100).filter(|k| GetAncestor(WindowFromPoint(POINT { x: at(k % 10, 9, r.left, r.right), y: at(k / 10, 9, r.top, r.bottom) }), GA_ROOT) as isize == h).count();
+                if covered(h) {
+                    hidden += 1;
+                    assert_eq!(points, 0, "a window called covered shows itself");
+                } else if points > 0 {
+                    seen += 1;
+                }
+            }
+        }
+        println!("covered: {hidden}, in sight: {seen}");
     }
 
     #[test]
