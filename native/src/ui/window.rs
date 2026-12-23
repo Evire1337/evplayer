@@ -82,6 +82,9 @@ fn frame_time(millihertz: Option<u32>) -> Duration {
     Duration::from_secs_f64(1.0 / hz)
 }
 
+/// the mouse moving over the window, no button held: 75 frames a second at most
+const HOVER_FRAME: Duration = Duration::from_micros(1_000_000 / 75);
+
 /// when a frame that is not urgent may be begun: now, or once the last one had its time on the
 /// monitor
 fn paced(now: Instant, painted_at: Option<Instant>, frame_time: Duration) -> Instant {
@@ -303,9 +306,9 @@ impl Shell {
     /// a frame that is not urgent (the mouse moved, something animates, a cover arrived): as
     /// soon as the monitor can show another one. What is to be drawn waits in the state: the
     /// last place of the mouse is never lost.
-    fn draw_soon(&mut self) {
+    fn draw_soon(&mut self, frame_time: Duration) {
         let now = Instant::now();
-        let at = paced(now, self.painted_at, self.frame_time);
+        let at = paced(now, self.painted_at, frame_time);
         if at <= now {
             if let Some(w) = &self.window {
                 w.request_redraw();
@@ -432,7 +435,10 @@ impl ApplicationHandler<Event> for Shell {
             let res = state.on_window_event(&window, &event);
             if res.repaint {
                 if matches!(event, WindowEvent::CursorMoved { .. }) {
-                    self.draw_soon();
+                    // Windows draws the pointer itself; what lights up under it needs no more
+                    // than HOVER_FRAME, only something dragged keeps the monitor's pace
+                    let held = self.ctx.input(|i| i.pointer.any_down());
+                    self.draw_soon(if held { self.frame_time } else { self.frame_time.max(HOVER_FRAME) });
                 } else {
                     window.request_redraw();
                 }
@@ -505,7 +511,7 @@ impl ApplicationHandler<Event> for Shell {
             Event::Repaint(delay) => {
                 let at = Instant::now() + delay;
                 if delay.is_zero() {
-                    self.draw_soon();
+                    self.draw_soon(self.frame_time);
                     // a song, a pause, a like: the mini player looks again
                     self.mini.changed(&self.app);
                 } else if self.next_frame.is_none_or(|t| at < t) {

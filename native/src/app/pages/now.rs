@@ -57,6 +57,12 @@ pub struct LaidLyrics {
     max_scroll: f32,
 }
 
+/// When to look at the text again: half of what is left to the next line, so a song played
+/// faster is not late for it, and the closer it is the more exactly it is met
+fn until_line(left_ms: Option<f64>) -> std::time::Duration {
+    std::time::Duration::from_millis((left_ms.unwrap_or(2000.0) / 2.0).clamp(20.0, 1000.0) as u64)
+}
+
 /// One step of the glide that brings the line being sung to the middle: where the text is
 /// scrolled now, and whether another step follows. The text cannot scroll past its ends, so
 /// neither does the target: the last lines stay below or above the middle and the glide still
@@ -356,9 +362,10 @@ impl App {
             self.player.seek(ms);
             self.pages.lyrics_hand = None;
         }
-        // the next line may light up any moment, but only while the song goes on
+        // the next line lights up on time, but only while the song goes on
         if synced && self.view.status == Status::Playing {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            let next = lyr.lines.get(active.map_or(0, |a| a + 1)).map(|l| l.time_ms - pos);
+            ui.ctx().request_repaint_after(until_line(next));
         }
         // .lyrics-shift: "−", the shift, "+" at the bottom right, on hover or once used
         if synced && (over || offset != 0.0) {
@@ -547,7 +554,19 @@ pub fn sung_line(track: &crate::model::Track, pos_ms: f64) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::glide;
+    use super::{glide, until_line};
+
+    #[test]
+    fn the_text_wakes_for_the_next_line_and_not_in_between() {
+        // a line four seconds away: a handful of looks, the last one within 20 ms of it
+        let (mut left, mut looks) = (4000.0, 0);
+        while left > 0.0 {
+            left -= until_line(Some(left)).as_millis() as f64;
+            looks += 1;
+        }
+        assert!(left > -20.0 && looks <= 12, "{looks} looks, {left} ms");
+        assert_eq!(until_line(None).as_millis(), 1000);
+    }
 
     /// how many frames until the glide rests, and where (None: it never does)
     fn rests(from: f32, target: f32, max: f32) -> Option<(usize, f32)> {
