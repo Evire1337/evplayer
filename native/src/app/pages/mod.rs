@@ -71,6 +71,7 @@ pub struct Pages {
     /// «Сейчас играет»: when the lyrics were last scrolled by hand, and where they are scrolled
     pub lyrics_hand: Option<std::time::Instant>,
     pub lyrics_y: f32,
+    pub lyrics_laid: now::LaidLyrics,
     /// a row being dragged to a new place (useReorder)
     pub drag: Option<Drag>,
     /// «Далее» was last opened at this place and song (it opens at the current song again when another plays)

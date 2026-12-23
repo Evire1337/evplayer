@@ -1,6 +1,8 @@
 //! Сейчас играет: the big cover and the controls, the lyrics line by line, and "Далее"
 //! (the queue) at the side (src/pages/NowPlayingPage.tsx).
 
+use std::sync::Arc;
+
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, Rect, Sense, Ui};
 
 use super::Loaded;
@@ -30,9 +32,40 @@ struct LyricsOffsets {
     by_track: serde_json::Map<String, serde_json::Value>,
 }
 
-/// the shift of a song's lyrics, ms
+/// the shift of a song's lyrics, ms (asked for every frame: the last answer is remembered)
 fn lyrics_offset(id: &str) -> f64 {
-    crate::store::kv::read_state::<LyricsOffsets>(&state::get().kv, OFFSETS_KEY).and_then(|o| o.by_track.get(id).and_then(serde_json::Value::as_f64)).unwrap_or(0.0)
+    OFFSET.with(|o| {
+        let mut o = o.borrow_mut();
+        match o.as_ref() {
+            Some((known, ms)) if known == id => *ms,
+            _ => {
+                let ms = crate::store::kv::read_state::<LyricsOffsets>(&state::get().kv, OFFSETS_KEY).and_then(|o| o.by_track.get(id).and_then(serde_json::Value::as_f64)).unwrap_or(0.0);
+                *o = Some((id.to_string(), ms));
+                ms
+            }
+        }
+    })
+}
+
+/// where the lines of a song's lyrics were laid out in the last frame, and how far that text
+/// scrolls: what the glide to the line being sung goes by
+#[derive(Default)]
+pub struct LaidLyrics {
+    track: String,
+    /// top (from the start of the text) and height
+    lines: Vec<(f32, f32)>,
+    max_scroll: f32,
+}
+
+/// One step of the glide that brings the line being sung to the middle: where the text is
+/// scrolled now, and whether another step follows. The text cannot scroll past its ends, so
+/// neither does the target: the last lines stay below or above the middle and the glide still
+/// comes to rest (chasing a place it can never reach kept the window drawing without end).
+fn glide(now: f32, target: f32, max_scroll: f32, dt: f32, at_once: bool) -> (f32, bool) {
+    let target = target.min(max_scroll).max(0.0);
+    // 22 % of the way per sixtieth of a second, however often the monitor draws
+    let next = now + (target - now) * (1.0 - 0.78f32.powf(dt * 60.0));
+    if at_once || (target - next).abs() <= 0.5 { (target, false) } else { (next, true) }
 }
 
 /// "+0,25 с", "−1,5 с"
@@ -47,7 +80,13 @@ fn shift_text(ms: f64) -> String {
 }
 
 thread_local! {
-    static LYRICS: std::cell::RefCell<Loaded<Result<Option<Lyrics>, String>>> = std::cell::RefCell::new(Loaded::default());
+    static LYRICS: std::cell::RefCell<Loaded<Result<Option<Arc<Lyrics>>, String>>> = std::cell::RefCell::new(Loaded::default());
+    /// the shift of the song asked about last
+    static OFFSET: std::cell::RefCell<Option<(String, f64)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn find_lyrics(t: &crate::model::Track) -> Result<Option<Arc<Lyrics>>, String> {
+    lyrics::find(t).map(|l| l.map(Arc::new))
 }
 
 impl App {
@@ -191,7 +230,7 @@ impl App {
         };
         let key = track.id.clone();
         let t2 = track.clone();
-        let found = LYRICS.with(|l| l.borrow_mut().get(&key, move || lyrics::find(&t2)).cloned());
+        let found = LYRICS.with(|l| l.borrow_mut().get(&key, move || find_lyrics(&t2)).cloned());
         let Some(found) = found else {
             empty(ui, "Ищем текст…");
             return;
@@ -233,20 +272,26 @@ impl App {
         if let Some(t) = self.pages.lyrics_hand.filter(|_| by_hand) {
             ui.ctx().request_repaint_after(HAND_SCROLL_PAUSE.saturating_sub(t.elapsed()) + std::time::Duration::from_millis(20));
         }
-        // where the line being sung was laid out last frame: the text glides to centre it
-        let lines_id = egui::Id::unique(("lyrics-lines", &track.id));
-        let laid: Option<Vec<(f32, f32)>> = ui.ctx().data(|d| d.get_temp(lines_id));
-        let mut area = egui::ScrollArea::vertical().id_salt("lyrics-scroll").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        if let (false, Some(a), Some(laid)) = (by_hand, active, laid.as_ref()) {
-            if let Some((top, h)) = laid.get(a) {
-                let target = (top + h / 2.0 - rect.height() / 2.0).max(0.0);
-                let now = self.pages.lyrics_y;
-                let next = if saver || (target - now).abs() > rect.height() * 3.0 { target } else { now + (target - now) * 0.22 };
-                if (target - next).abs() > 0.5 {
-                    ui.ctx().request_repaint();
-                }
-                area = area.vertical_scroll_offset(next);
+        // where the line being sung was laid out last frame: the text glides to centre it.
+        // Another song's text starts at its own top
+        let laid = std::mem::take(&mut self.pages.lyrics_laid);
+        let same_song = laid.track == track.id;
+        if !same_song {
+            self.pages.lyrics_y = 0.0;
+        }
+        let mut area = egui::ScrollArea::vertical().id_salt(("lyrics-scroll", &track.id)).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        let mut glided = None;
+        if let (false, true, Some((top, h))) = (by_hand, same_song, active.and_then(|a| laid.lines.get(a))) {
+            let target = top + h / 2.0 - rect.height() / 2.0;
+            let now = self.pages.lyrics_y;
+            let far = (target - now).abs() > rect.height() * 3.0;
+            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            let (next, moving) = glide(now, target, laid.max_scroll, dt, saver || far);
+            if moving {
+                ui.ctx().request_repaint();
             }
+            glided = Some(next);
+            area = area.vertical_scroll_offset(next);
         }
         let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         let mut seek_to = None;
@@ -254,8 +299,8 @@ impl App {
         let out = area.show(&mut sui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let pad = rect.height() * 0.35;
-            ui.add_space(pad);
             let content_top = ui.min_rect().top();
+            ui.add_space(pad);
             for (i, line) in lyr.lines.iter().enumerate() {
                 if i > 0 {
                     ui.add_space(gap);
@@ -268,7 +313,7 @@ impl App {
                 job.wrap.max_width = if is_active { wrap * 1.06 } else { wrap };
                 let g = ui.painter().layout_job(job);
                 let (r, resp) = ui.allocate_exact_size(vec2(w, g.size().y), if synced { Sense::click() } else { Sense::hover() });
-                positions.push((r.top() - content_top + pad, r.height()));
+                positions.push((r.top() - content_top, r.height()));
                 // .lyric-line colours: sung white, the next ones brighter than the far ones,
                 // the sung ones faint; plain text in ink
                 let distance = active.map(|a| (i as i64 - a as i64).unsigned_abs()).unwrap_or(3);
@@ -300,13 +345,14 @@ impl App {
             ui.label(egui::RichText::new(format!("{} LRCLIB", crate::i18n::t("Текст:"))).font(theme::body(11.5)).color(theme::ink3()));
             ui.add_space(12.0);
         });
-        self.pages.lyrics_y = out.state.clamped_offset().y;
-        ui.ctx().data_mut(|d| d.insert_temp(lines_id, positions));
+        self.pages.lyrics_y = glided.unwrap_or_else(|| out.state.clamped_offset().y);
+        self.pages.lyrics_laid = LaidLyrics { track: track.id.clone(), lines: positions, max_scroll: (out.content_size.y - out.inner_rect.height()).max(0.0) };
         if let Some(ms) = seek_to {
             self.player.seek(ms);
             self.pages.lyrics_hand = None;
         }
-        if active.is_some() {
+        // the next line may light up any moment, but only while the song goes on
+        if synced && self.view.status == Status::Playing {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
         }
         // .lyrics-shift: "−", the shift, "+" at the bottom right, on hover or once used
@@ -354,6 +400,7 @@ impl App {
                 o.by_track.insert(id.to_string(), serde_json::Value::from(value));
             }
             crate::store::kv::write_state(&state::get().kv, OFFSETS_KEY, &o, 0);
+            OFFSET.with(|o| *o.borrow_mut() = None);
         }
     }
 
@@ -483,11 +530,45 @@ pub fn sung_line(track: &crate::model::Track, pos_ms: f64) -> Option<String> {
     let t = track.clone();
     LYRICS.with(|l| {
         let mut l = l.borrow_mut();
-        let lyr = l.get(&track.id, move || lyrics::find(&t))?.as_ref().ok()?.as_ref()?;
+        let lyr = l.get(&track.id, move || find_lyrics(&t))?.as_ref().ok()?.as_ref()?;
         if !lyr.synced {
             return None;
         }
         let i = lyrics::active_line(&lyr.lines, pos_ms + LEAD_MS + lyrics_offset(&track.id))?;
         Some(lyr.lines[i].text.trim().to_string()).filter(|s| !s.is_empty())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glide;
+
+    /// how many frames until the glide rests, and where (None: it never does)
+    fn rests(from: f32, target: f32, max: f32) -> Option<(usize, f32)> {
+        let mut y = from;
+        (1..1000).find_map(|n| {
+            let (next, moving) = glide(y, target, max, 1.0 / 60.0, false);
+            y = next;
+            (!moving).then_some((n, y))
+        })
+    }
+
+    #[test]
+    fn the_lyrics_come_to_rest() {
+        let (frames, y) = rests(0.0, 400.0, 1000.0).unwrap();
+        assert!(frames > 5 && frames < 60, "{frames}");
+        assert_eq!(y, 400.0);
+        // the last lines: the middle is past the end of the text
+        assert_eq!(rests(900.0, 1300.0, 1000.0).unwrap().1, 1000.0);
+        // the first ones, and a text shorter than its box
+        assert_eq!(rests(300.0, -200.0, 1000.0).unwrap().1, 0.0);
+        assert_eq!(rests(0.0, 50.0, 0.0).unwrap(), (1, 0.0));
+    }
+
+    #[test]
+    fn the_glide_is_as_fast_on_any_monitor() {
+        let run = |hz: usize| (0..hz / 10).fold(0.0, |y, _| glide(y, 500.0, 1000.0, 1.0 / hz as f32, false).0);
+        assert!((run(60) - run(140)).abs() < 5.0);
+        assert_eq!(glide(0.0, 500.0, 1000.0, 0.016, true), (500.0, false));
+    }
 }
