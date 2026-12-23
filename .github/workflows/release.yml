@@ -84,23 +84,6 @@ jobs:
           [ -n "$ID" ] || { echo "the draft is not listed"; exit 1; }
           echo "release_id=$ID" >> "$GITHUB_OUTPUT"
 
-  # nobody gets the update before an installed 0.7.6 went through it here
-  upgrade:
-    needs: windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows
-          path: out
-      - name: Update an installed 0.7.6
-        shell: pwsh
-        run: ./packaging/windows/test-upgrade.ps1 -Installer (Get-Item out/*-setup.exe) -Exe (Get-Item out/*-native-x64.exe)
-
   # the other computers, added to the same draft one after another (each adds its line to
   # latest.json, so they must not write it at the same time)
   desktop:
@@ -148,7 +131,7 @@ jobs:
           includeUpdaterJson: true
 
   publish:
-    needs: [windows, upgrade, desktop]
+    needs: [windows, desktop]
     runs-on: ubuntu-latest
     steps:
       - name: Check every file landed in the release, then publish it

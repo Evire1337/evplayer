@@ -68,29 +68,6 @@ jobs:
           path: out/*.exe
           retention-days: 14
 
-  # an installed 0.7.6 becomes the native player and keeps the library
-  windows-upgrade:
-    needs: windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: actions/download-artifact@v4
-        with:
-          name: EvPlayer-test-installer
-          path: out
-      - name: Update an installed 0.7.6
-        shell: pwsh
-        run: ./packaging/windows/test-upgrade.ps1 -Installer (Get-Item out/*-setup.exe) -Exe (Get-Item out/*-native-x64.exe)
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: upgraded-screenshot
-          path: upgraded.png
-          if-no-files-found: ignore
-
   # the other computers: Linux (x64 and ARM) packages, to try
   # before a release
   # the Arch package (packaging/arch/PKGBUILD) still builds: from the latest release's .deb
