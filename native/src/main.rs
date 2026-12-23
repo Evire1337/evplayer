@@ -102,7 +102,12 @@ fn main() {
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
     userproxy::load(&dir);
-    identity::register(&dir);
+    // a snapshot or a second copy for development keeps its hands off the name and icon Windows
+    // knows the player by: they point into the player's own folder
+    let dev_copy = std::env::var_os("EVPLAYER_DEV_COPY").is_some();
+    if !snapshot && !dev_copy {
+        identity::register(&dir);
+    }
     let event_loop = match winit::event_loop::EventLoop::<events::Event>::with_user_event().build() {
         Ok(el) => el,
         Err(e) => {
@@ -124,8 +129,12 @@ fn main() {
         }
         return;
     }
-    // a second copy for development can open at a page, to measure that page
-    if std::env::var_os("EVPLAYER_DEV_COPY").is_some() {
+    // a second copy for development can open at a page and play without a sound, to be measured
+    if dev_copy {
+        if args.iter().any(|a| a == "--play-silent") {
+            app.player.set_volume(0.0);
+            app.player.toggle();
+        }
         if let Some(page) = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)) {
             app.open_page_by_name(page);
         }
