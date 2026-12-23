@@ -14,7 +14,8 @@ use crate::services::{soundcloud, youtube};
 
 fn init() {
     std::env::set_var("EVPLAYER_NO_IMPORT", "1");
-    let dir = std::env::temp_dir().join("evplayer-native-nettest");
+    // EVP_DATA: a copy of a real data folder, for the tests that look at a library
+    let dir = std::env::var_os("EVP_DATA").map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("evplayer-native-nettest"));
     let _ = std::fs::create_dir_all(&dir);
     crate::state::init(dir);
 }
@@ -585,4 +586,44 @@ fn net_soundcloud_abr_playlist() {
             Err(e) => println!("   stream_url: {e}"),
         }
     }
+}
+
+/// Censored songs of a real library (APPDATA points at a copy of it): for each YouTube song with
+/// no "E" mark, the uncensored twin that plays instead, or the explicit results that look like
+/// the same song and were turned down (EVP_N songs, 60 by default)
+#[test]
+#[ignore]
+fn net_library_uncensored_twins() {
+    init();
+    let st = crate::state::get();
+    let lib = st.library.read().unwrap().clone();
+    let mut seen = std::collections::HashSet::new();
+    let songs: Vec<crate::model::Track> = st.history.lock().unwrap().entries.iter().map(|e| e.track.clone())
+        .chain(lib.likes.iter().map(|l| l.track.clone()))
+        .chain(lib.playlists.iter().flat_map(|p| p.items.iter().map(|i| i.track.clone())))
+        .filter(|t| t.source == crate::model::Source::Youtube && seen.insert(t.id.clone()))
+        .collect();
+    let marked = songs.iter().filter(|t| t.explicit).count();
+    println!("youtube songs {}, marked explicit {marked}", songs.len());
+    let r = crate::player::resolve::Resolver::new(crate::library::Library::new(st.data_dir.clone()), crate::offline::Offline::new(&st.data_dir));
+    let n = std::env::var("EVP_N").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    let (mut found, mut turned) = (0, 0);
+    use crate::player::matching::{artist_score, search_query_for, simplify};
+    for t in songs.iter().filter(|t| !t.explicit).take(n) {
+        let started = std::time::Instant::now();
+        let twin = r.uncensored_twin(t);
+        let ms = started.elapsed().as_millis();
+        if let Some(x) = twin {
+            found += 1;
+            println!("OK   {} - {} ({:.0}s) -> {} ({:.0}s) [{ms} ms]", t.artist_line(), t.title, t.duration_ms / 1000.0, x.title, x.duration_ms / 1000.0);
+            continue;
+        }
+        let first = simplify(&t.title).split(' ').next().unwrap_or("").to_string();
+        let near: Vec<String> = youtube::search(&search_query_for(t)).unwrap_or_default().into_iter().filter(|x| x.explicit && x.id != t.id && simplify(&x.title).contains(&first) && artist_score(t, x) > 0.0).map(|x| format!("{} - {} ({:.0}s)", x.artist_line(), x.title, x.duration_ms / 1000.0)).collect();
+        if !near.is_empty() {
+            turned += 1;
+            println!("MISS {} - {} ({:.0}s) [{ms} ms]: {}", t.artist_line(), t.title, t.duration_ms / 1000.0, near.join(" ;; "));
+        }
+    }
+    println!("twins {found}, turned down {turned}");
 }

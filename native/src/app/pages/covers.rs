@@ -211,6 +211,10 @@ pub fn paint(ui: &Ui, images: &mut Images, cover: &Cover, rect: Rect, small: boo
 pub fn card(ui: &mut Ui, images: &mut Images, cover: &Cover, w: f32, title: &str, sub: &str) -> egui::Response {
     use crate::ui::{theme, widgets};
     let (rect, r) = ui.allocate_exact_size(vec2(w, w + 12.0 + 19.0 + 4.0 + 17.0), egui::Sense::click());
+    // scrolled out of sight: its place is kept, nothing is laid out and no cover is loaded
+    if !ui.is_rect_visible(rect) {
+        return r;
+    }
     let art = Rect::from_min_size(rect.min, vec2(w, w));
     paint(ui, images, cover, art, false);
     if r.hovered() {
@@ -229,6 +233,10 @@ pub fn row(ui: &mut Ui, images: &mut Images, cover: &Cover, title: &str, sub: &s
     use crate::ui::{theme, widgets};
     let w = ui.available_width();
     let (rect, r) = ui.allocate_exact_size(vec2(w, 64.0), egui::Sense::click());
+    // scrolled out of sight: its place is kept, nothing is laid out and no cover is loaded
+    if !ui.is_rect_visible(rect) {
+        return r;
+    }
     if r.hovered() {
         ui.painter().rect_filled(rect, 14, theme::hover());
     }

@@ -259,6 +259,9 @@ impl App {
     /// its light shade to its dark one, the sparkle at the bottom left; the name and a line
     pub fn smart_card(&mut self, ui: &mut Ui, w: f32, hue: f32, title: &str, sub: &str, tracks: &[Track]) -> egui::Response {
         let (rect, r) = ui.allocate_exact_size(vec2(w, w + 8.0 + 42.0), egui::Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return r;
+        }
         let art = Rect::from_min_size(rect.min, vec2(w, w));
         let p = ui.painter().clone();
         // hsl(var(--hue) 60% 30%) behind, for the squares with no cover
@@ -367,6 +370,9 @@ impl App {
             ui.add_space(4.0);
             for (i, a) in artists.iter().enumerate() {
                 let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::click());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
                 if r.hovered() {
                     ui.painter().rect_filled(rect, 14, theme::hover());
                 }

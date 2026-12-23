@@ -45,6 +45,10 @@ const WM_SHOW_APP: u32 = 0x8000 + 8;
 #[cfg(windows)]
 pub fn single_instance() -> bool {
     use win::*;
+    // a copy started for a check next to the one in use (with its own APPDATA)
+    if std::env::var_os("EVPLAYER_DEV_COPY").is_some() {
+        return true;
+    }
     let name = wide("Local\\EvPlayerNativeOneCopy");
     // SAFETY: a named mutex held for the life of the process (never closed on purpose)
     unsafe {

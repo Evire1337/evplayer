@@ -284,6 +284,9 @@ pub fn cover(ui: &mut Ui, images: &mut Images, src: Option<&str>, size: f32, rad
 }
 
 pub fn paint_cover(ui: &Ui, images: &mut Images, src: Option<&str>, rect: Rect, radius: u8) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let ppp = ui.ctx().pixels_per_point();
     let tex = src.and_then(|s| images.get(s, rect.width(), ppp));
     let p = ui.painter();
@@ -454,6 +457,10 @@ pub fn track_row_full(ui: &mut Ui, images: &mut Images, t: &crate::model::Track,
     let width = ui.available_width();
     let sense = if ROW_DRAG.with(|d| d.get()) { Sense::click_and_drag() } else { Sense::click() };
     let (rect, r) = ui.allocate_exact_size(vec2(width, 62.0), sense);
+    // scrolled out of sight: its place is kept, nothing is laid out and no cover is loaded
+    if !ui.is_rect_visible(rect) {
+        return RowOut { clicked: false, double: false, like: false, menu: false, response: r };
+    }
     let hovered = r.hovered();
     if playing {
         ui.painter().rect_filled(rect, CornerRadius::same(16), theme::active());
@@ -577,6 +584,10 @@ pub fn track_head(ui: &mut Ui, labels: [&str; 3]) -> Option<usize> {
 /// a card: a big cover, a title, a line under it
 pub fn card(ui: &mut Ui, images: &mut Images, src: Option<&str>, title: &str, subtitle: &str, width: f32, round: bool) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(width, width + 46.0), Sense::click());
+    // scrolled out of sight: its place is kept, nothing is laid out and no cover is loaded
+    if !ui.is_rect_visible(rect) {
+        return r;
+    }
     let art = Rect::from_min_size(rect.min, vec2(width, width));
     if round {
         paint_cover(ui, images, src, art, (width / 2.0) as u8);

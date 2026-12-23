@@ -12,8 +12,14 @@ use egui::{ColorImage, TextureHandle, TextureId, TextureOptions};
 
 use crate::model::{Source, Track};
 
-/// pictures kept on the video card at most (a page of covers and some more)
+/// Pictures kept on the video card (a page of covers and some more). A picture on screen never
+/// goes, however many there are: letting one go that the next frame shows again would load it
+/// anew, send another away, and so on — covers that flicker and a core that never rests.
 const MAX_TEXTURES: usize = 160;
+/// not shown for this many frames: off screen, may go
+const OFF_SCREEN_FRAMES: u64 = 3;
+/// a picture that did not come (no network for a moment) is asked for again after this long
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 const WORKERS: usize = 4;
 /// the disk cache is trimmed to this
 const DISK_LIMIT_BYTES: u64 = 120 * 1024 * 1024;
@@ -24,7 +30,7 @@ struct Key(u64, u32);
 enum Slot {
     Loading,
     Ready(TextureHandle, u64),
-    Failed,
+    Failed(std::time::Instant),
 }
 
 struct Job {
@@ -224,15 +230,13 @@ impl Images {
             }
             let slot = match img {
                 Some(img) => Slot::Ready(ctx.load_texture(format!("img{:x}_{}", key.0, key.1), img, TextureOptions::LINEAR), self.frame),
-                None => Slot::Failed,
+                None => Slot::Failed(std::time::Instant::now()),
             };
             self.slots.insert(key, slot);
         }
-        let ready = self.slots.values().filter(|s| matches!(s, Slot::Ready(..))).count();
-        if ready > MAX_TEXTURES {
-            let mut ages: Vec<(u64, Key)> = self.slots.iter().filter_map(|(k, s)| if let Slot::Ready(_, used) = s { Some((*used, *k)) } else { None }).collect();
-            ages.sort();
-            for (_, k) in ages.into_iter().take(ready - MAX_TEXTURES) {
+        if self.slots.len() > MAX_TEXTURES {
+            let ages: Vec<(u64, Key)> = self.slots.iter().filter_map(|(k, s)| if let Slot::Ready(_, used) = s { Some((*used, *k)) } else { None }).collect();
+            for k in to_let_go(ages, self.frame, MAX_TEXTURES) {
                 self.slots.remove(&k);
             }
         }
@@ -252,16 +256,19 @@ impl Images {
                 *used = frame;
                 return Some(t.id());
             }
-            Some(_) => return None,
-            None => {}
+            Some(Slot::Failed(at)) if at.elapsed() < RETRY_AFTER => return None,
+            Some(Slot::Failed(_)) => {
+                self.slots.remove(&key);
+            }
+            // while it loads, a smaller or bigger copy may stand in (below)
+            Some(Slot::Loading) | None => {}
         }
         // while it loads, a bigger or smaller copy already here stands in
         let h = key.0;
         if let Some(t) = self.slots.iter_mut().find_map(|(k, s)| if k.0 == h { if let Slot::Ready(t, used) = s { *used = frame; Some(t.id()) } else { None } } else { None }) {
-            if self.slots.keys().any(|k| k.0 == h && k.1 >= px) {
-                return Some(t);
+            if !self.slots.iter().any(|(k, s)| k.0 == h && k.1 >= px && !matches!(s, Slot::Failed(_))) {
+                self.request(key, src, px);
             }
-            self.request(key, src, px);
             return Some(t);
         }
         self.request(key, src, px);
@@ -325,6 +332,14 @@ impl Images {
     }
 }
 
+/// which pictures go so that `max` stay: the longest unseen first, and only ones off screen
+fn to_let_go(mut ages: Vec<(u64, Key)>, frame: u64, max: usize) -> Vec<Key> {
+    let over = ages.len().saturating_sub(max);
+    ages.retain(|(used, _)| used + OFF_SCREEN_FRAMES < frame);
+    ages.sort();
+    ages.into_iter().take(over).map(|a| a.1).collect()
+}
+
 /// the oldest cached covers go when the folder grows past its limit
 fn trim_disk(dir: &std::path::Path) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -363,6 +378,20 @@ mod tests {
         assert_eq!(out.dimensions(), (64, 64));
         // only the red middle is left
         assert!(out.pixels().all(|p| p.0[0] > 200 && p.0[2] < 60));
+    }
+
+    #[test]
+    fn a_picture_on_screen_never_goes() {
+        // 200 covers shown in the last frame: over the limit, and all of them stay
+        let shown: Vec<(u64, Key)> = (0..200).map(|i| (99, Key(i, 192))).collect();
+        assert!(to_let_go(shown.clone(), 100, 160).is_empty());
+        // with 30 more long scrolled away, those are the ones to go, the oldest first
+        let mut all = shown;
+        all.extend((0..30).map(|i| (10 + i, Key(1000 + i, 192))));
+        let gone = to_let_go(all.clone(), 100, 160);
+        assert_eq!(gone.len(), 30);
+        assert!(gone.iter().all(|k| k.0 >= 1000));
+        assert_eq!(to_let_go(all, 100, 225), (0..5).map(|i| Key(1000 + i, 192)).collect::<Vec<_>>());
     }
 
     #[test]
