@@ -40,17 +40,30 @@ pub fn init(data_dir: PathBuf) -> &'static Arc<State> {
     STATE.get_or_init(|| {
         let store_dir = data_dir.join("native");
         let scratch = std::env::temp_dir().join("EvPlayer");
-        let kv = Kv::open(store_dir, || {
+        // left when the Tauri build's data was there and could not be read: tried again at the
+        // next start, and what it holds wins over the little saved since
+        let pending = store_dir.join("import-pending");
+        let again = pending.exists();
+        let kv = Kv::open(store_dir, again, || {
             if std::env::var_os("EVPLAYER_NO_IMPORT").is_some() {
                 return None;
             }
             // the first start: what the Tauri build saved comes along
             let dir = crate::store::import::webview_storage_dir()?;
-            let found = crate::store::import::read_webview_storage(&dir, &scratch);
-            if let Some(f) = &found {
-                eprintln!("[state] took {} values from the Tauri build", f.len());
+            match crate::store::import::read_patiently(&dir, &scratch, 20, std::time::Duration::from_millis(500)) {
+                Ok(found) => {
+                    let _ = std::fs::remove_file(&pending);
+                    if let Some(f) = &found {
+                        eprintln!("[state] took {} values from the Tauri build", f.len());
+                    }
+                    found
+                }
+                Err(e) => {
+                    eprintln!("[state] the Tauri build's data could not be read: {e}");
+                    let _ = std::fs::write(&pending, e);
+                    None
+                }
             }
-            found
         });
         let mut settings: Settings = kv::read_state(&kv, SETTINGS).unwrap_or_default();
         // an app that was in use before there was a choice stays Russian (as in the page)

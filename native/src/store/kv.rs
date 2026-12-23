@@ -31,7 +31,8 @@ fn file_of(dir: &Path, key: &str) -> PathBuf {
 
 impl Kv {
     /// the store in `dir`, with what is saved there; `seed` gives the values for an empty store
-    pub fn open(dir: PathBuf, seed: impl FnOnce() -> Option<BTreeMap<String, String>>) -> Arc<Self> {
+    /// (or for one that asks for them `again`)
+    pub fn open(dir: PathBuf, again: bool, seed: impl FnOnce() -> Option<BTreeMap<String, String>>) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&dir);
         let mut values = BTreeMap::new();
         if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -43,7 +44,7 @@ impl Kv {
                 }
             }
         }
-        let fresh = values.is_empty();
+        let fresh = values.is_empty() || again;
         let me = Arc::new(Self { dir, values: Mutex::new(values), dirty: Mutex::new(BTreeSet::new()), wake: Condvar::new(), frozen: AtomicBool::new(false), writing: Mutex::new(()) });
         if fresh {
             if let Some(seeded) = seed() {
@@ -213,7 +214,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("evplayer.library.v1.json"), "{\"state\":{\"likes\":7}}").unwrap();
-        let kv = Kv::open(dir.clone(), || None);
+        let kv = Kv::open(dir.clone(), false, || None);
         assert!(read_state::<crate::store::state::Library>(&kv, "evplayer.library.v1").is_none());
         kv.set("evplayer.library.v1", "{}".into());
         kv.flush();
@@ -225,7 +226,7 @@ mod tests {
     fn keeps_values_between_runs_and_seeds_an_empty_store() {
         let dir = std::env::temp_dir().join(format!("evplayer-kv-test-{}", rand::random::<u32>()));
         {
-            let kv = Kv::open(dir.clone(), || Some([("evplayer.a.v1".to_string(), r#"{"state":{"x":1},"version":0}"#.to_string())].into()));
+            let kv = Kv::open(dir.clone(), false, || Some([("evplayer.a.v1".to_string(), r#"{"state":{"x":1},"version":0}"#.to_string())].into()));
             #[derive(serde::Deserialize, serde::Serialize)]
             struct S {
                 x: i32,
@@ -236,7 +237,7 @@ mod tests {
             kv.flush();
         }
         // a second run reads the files, and the seed is not used again
-        let kv = Kv::open(dir.clone(), || panic!("seeded twice"));
+        let kv = Kv::open(dir.clone(), false, || panic!("seeded twice"));
         assert!(kv.get("evplayer.a.v1").unwrap().contains("\"x\":2"));
         let _ = std::fs::remove_dir_all(dir);
     }

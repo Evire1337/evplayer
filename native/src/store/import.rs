@@ -47,20 +47,37 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// every `evplayer.*` value of the Tauri build's page, or nothing if there is none
-pub fn read_webview_storage(source: &Path, scratch: &Path) -> Option<BTreeMap<String, String>> {
+/// The same, tried for a while: right after an update the Tauri build may still be closing and
+/// hold its files for a moment, and giving up then would look like a lost library
+pub fn read_patiently(source: &Path, scratch: &Path, tries: u32, wait: std::time::Duration) -> Result<Option<BTreeMap<String, String>>, String> {
+    let mut last = Ok(None);
+    for n in 0..tries {
+        if n > 0 {
+            std::thread::sleep(wait);
+        }
+        last = read_webview_storage(source, scratch);
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
+}
+
+/// Every `evplayer.*` value of the Tauri build's page; nothing if it never ran here; an error
+/// when its data is there and could not be read
+pub fn read_webview_storage(source: &Path, scratch: &Path) -> Result<Option<BTreeMap<String, String>>, String> {
     if !source.is_dir() {
-        return None;
+        return Ok(None);
     }
     let copy = scratch.join("webview-localstorage");
     let _ = std::fs::remove_dir_all(&copy);
-    copy_dir(source, &copy).ok()?;
+    copy_dir(source, &copy).map_err(|e| e.to_string())?;
     let mut options = rusty_leveldb::Options::default();
     options.create_if_missing = false;
     let mut out = BTreeMap::new();
     {
-        let mut db = rusty_leveldb::DB::open(&copy, options).ok()?;
-        let mut iter = db.new_iter().ok()?;
+        let mut db = rusty_leveldb::DB::open(&copy, options).map_err(|e| e.to_string())?;
+        let mut iter = db.new_iter().map_err(|e| e.to_string())?;
         use rusty_leveldb::LdbIterator;
         while let Some((key, value)) = iter.next() {
             let Some(name) = ORIGINS.iter().find_map(|o| key.strip_prefix(*o)) else { continue };
@@ -71,12 +88,33 @@ pub fn read_webview_storage(source: &Path, scratch: &Path) -> Option<BTreeMap<St
         }
     }
     let _ = std::fs::remove_dir_all(&copy);
-    (!out.is_empty()).then_some(out)
+    Ok((!out.is_empty()).then_some(out))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_that_cannot_be_read_yet_is_an_error_and_not_an_empty_library() {
+        let base = std::env::temp_dir().join(format!("evplayer-import-{}", std::process::id()));
+        let (source, scratch) = (base.join("leveldb"), base.join("scratch"));
+        assert_eq!(read_webview_storage(&source, &scratch), Ok(None));
+        // the folder is there, its files are not whole
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("CURRENT"), "MANIFEST-000001\n").unwrap();
+        assert!(read_patiently(&source, &scratch, 2, std::time::Duration::from_millis(1)).is_err());
+        // whole again: read, with the page's own values only
+        std::fs::remove_dir_all(&source).unwrap();
+        let mut db = rusty_leveldb::DB::open(&source, rusty_leveldb::Options::default()).unwrap();
+        db.put(b"_http://tauri.localhost\x00\x01evplayer.library.v1", b"\x01{\"state\":{}}").unwrap();
+        db.put(b"_https://example.com\x00\x01evplayer.x", b"\x01no").unwrap();
+        db.flush().unwrap();
+        drop(db);
+        let found = read_patiently(&source, &scratch, 1, std::time::Duration::ZERO).unwrap().unwrap();
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), vec![("evplayer.library.v1".to_string(), "{\"state\":{}}".to_string())]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     /// on a computer with the Tauri build: its saved keys are found (names and sizes only)
     #[test]
@@ -84,7 +122,7 @@ mod tests {
     fn lists_the_real_profile() {
         let Some(dir) = webview_storage_dir() else { return };
         let scratch = std::env::temp_dir().join("evplayer-native-import-test");
-        let found = read_webview_storage(&dir, &scratch).expect("storage");
+        let found = read_webview_storage(&dir, &scratch).unwrap().expect("storage");
         for (k, v) in &found {
             println!("{k}: {} bytes", v.len());
         }
@@ -108,7 +146,7 @@ mod tests {
     #[ignore]
     fn shapes_of_the_real_profile() {
         let Some(dir) = webview_storage_dir() else { return };
-        let found = read_webview_storage(&dir, &std::env::temp_dir().join("evplayer-native-import-shape")).unwrap();
+        let found = read_webview_storage(&dir, &std::env::temp_dir().join("evplayer-native-import-shape")).unwrap().unwrap();
         for (k, v) in &found {
             match serde_json::from_str::<serde_json::Value>(v) {
                 Ok(j) => {

@@ -69,7 +69,7 @@ mod tests {
     fn round_trips_evplayer_keys_only_and_reads_the_page_s_files() {
         let dir = std::env::temp_dir().join(format!("evplayer-backup-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let kv = Kv::open(dir.clone(), || None);
+        let kv = Kv::open(dir.clone(), false, || None);
         kv.set("evplayer.library.v1", "{\"a\":1}".into());
         kv.set("evplayer.loudness.v1", "x".into());
         kv.set("other", "y".into());
