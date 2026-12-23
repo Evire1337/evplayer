@@ -1,21 +1,41 @@
-name: Upgrade from 0.7.6
+name: Upgrade
 
-# An installed 0.7.6 (Tauri) is updated to the native player on a clean Windows, and has to keep
-# its library. Runs only when the author starts it, on the installer a Check run has built:
-# `gh workflow run upgrade.yml --ref <branch> -f check_run=<id of that run>`
+# Tries updates on a clean Windows. Runs only when the author starts it:
+# - before a release, an installed 0.7.6 (Tauri) becomes the native player from the installer a
+#   Check run has built: `gh workflow run upgrade.yml --ref <branch> -f check_run=<id of that run>`
+# - after a release, without check_run, an older native player updates itself to it
 on:
   workflow_dispatch:
     inputs:
       check_run:
-        description: "Id of the Check run whose installer to try"
-        required: true
+        description: "Id of the Check run whose installer to try over 0.7.6; empty: the published release"
+        default: ""
+      native_from:
+        description: "The native player to update to the published release"
+        default: "https://github.com/Evire1337/evplayer/releases/download/native-v0.8.0/EvPlayer-0.8.0-native-x64.exe"
 
 permissions:
   contents: read
   actions: read
 
 jobs:
+  native:
+    if: inputs.check_run == ''
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let the native player update itself
+        shell: pwsh
+        run: ./packaging/windows/test-native-update.ps1 -From ${{ inputs.native_from }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens-native
+          path: "*.png"
+          if-no-files-found: ignore
+
   upgrade:
+    if: inputs.check_run != ''
     strategy:
       fail-fast: false
       matrix:
