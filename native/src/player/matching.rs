@@ -141,6 +141,12 @@ pub fn version_labels(title: &str) -> Vec<&'static str> {
     })
 }
 
+/// a title that says the words were cut out of the song
+pub fn is_censored(title: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"(?i)\b(?:clean(?: (?:version|edit|audio))?|censored|radio (?:edit|version)|edited)\b|без мата|цензур|запикан").is_match(&title.to_lowercase()) && !title.to_lowercase().contains("uncensored") && !title.to_lowercase().contains("без цензур")
+}
+
 fn artist_names(t: &Track) -> String {
     t.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(" ")
 }
@@ -382,6 +388,16 @@ mod tests {
         assert!(match_score(&w, &good) > match_score(&w, &remix));
         assert_eq!(best_match(&w, &[other.clone(), remix, good], 0.72, false, false).unwrap().id, "good");
         assert!(best_match(&w, &[other], 0.72, false, false).is_none());
+    }
+
+    #[test]
+    fn tells_a_censored_title() {
+        for t in ["HUMBLE. (Clean)", "Song (Radio Edit)", "Трек (без мата)", "Song [Clean Version]"] {
+            assert!(is_censored(t), "{t}");
+        }
+        for t in ["HUMBLE.", "Song (Uncensored)", "Трек (без цензуры)", "Cleaner", "Edit"] {
+            assert!(!is_censored(t), "{t}");
+        }
     }
 
     #[test]

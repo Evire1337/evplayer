@@ -51,6 +51,18 @@ fn io_err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
 }
 
+/// How often a piece is asked for before the song is given up: a refusal (an expired address)
+/// will not change, a network that is away for a few seconds comes back while the sound
+/// already decoded plays on
+fn tries_for(error: &str) -> u32 {
+    if ["403", "404", "410"].iter().any(|c| error.contains(c)) { 2 } else { 6 }
+}
+
+/// 0.4, 0.8, 1.6, 3.2, 5 s
+fn retry_wait(failures: u32) -> Duration {
+    Duration::from_millis((400u64 << (failures.max(1) - 1).min(6)).min(5000))
+}
+
 // ---- a piece-by-piece download into a temporary file --------------------------------------
 
 struct State {
@@ -230,7 +242,8 @@ impl Remote {
                 let wanted = st.want.take().filter(|&w| !st.have[w]);
                 match wanted {
                     Some(w) => Some(w),
-                    None => (next..st.have.len()).find(|&i| !st.have[i]),
+                    // to the end, then what a jump ahead left out: all of it, so going back plays
+                    None => (next..st.have.len()).chain(0..next.min(st.have.len())).find(|&i| !st.have[i]),
                 }
             };
             let Some(i) = pick else { return };
@@ -243,12 +256,12 @@ impl Remote {
                 }
                 Err(e) => {
                     failures += 1;
-                    if failures >= 3 {
+                    if failures >= tries_for(&e) {
                         self.state.lock().unwrap().error = Some(e);
                         self.arrived.notify_all();
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(400 * failures));
+                    std::thread::sleep(retry_wait(failures));
                 }
             }
         }
@@ -410,10 +423,10 @@ fn get_piece(url: url::Url) -> Result<Vec<u8>, String> {
         let res = blocking_client().get(url.clone()).timeout(PIECE_TIMEOUT).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes());
         match res {
             Ok(b) => return Ok(b.to_vec()),
-            Err(e) if tries >= 2 => return Err(e.to_string()),
+            Err(e) if tries + 1 >= tries_for(&e.status().map(|s| s.as_u16().to_string()).unwrap_or_default()) => return Err(e.to_string()),
             Err(_) => {
                 tries += 1;
-                std::thread::sleep(Duration::from_millis(500));
+                std::thread::sleep(retry_wait(tries));
             }
         }
     }

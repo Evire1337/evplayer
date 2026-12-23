@@ -58,6 +58,8 @@ static DATA: Mutex<Option<Data>> = Mutex::new(None);
 #[derive(Default)]
 struct Memo {
     version: u64,
+    /// the day they were worked out on: "today" and "this week" are others after midnight
+    day: NaiveDate,
     tops: std::collections::HashMap<u8, Vec<(Track, u32, f64)>>,
     artists: std::collections::HashMap<u8, Vec<TopArtist>>,
     smart: std::collections::HashMap<String, Vec<Track>>,
@@ -71,8 +73,9 @@ fn memo<R>(f: impl FnOnce(&mut Memo) -> R) -> R {
     let v = VERSION.load(std::sync::atomic::Ordering::Relaxed);
     let mut g = MEMO.lock().unwrap();
     let m = g.get_or_insert_with(Memo::default);
-    if m.version != v {
-        *m = Memo { version: v, ..Default::default() };
+    let day = today();
+    if m.version != v || m.day != day {
+        *m = Memo { version: v, day, ..Default::default() };
     }
     f(m)
 }

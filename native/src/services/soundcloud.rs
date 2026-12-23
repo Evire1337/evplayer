@@ -2,6 +2,7 @@
 //! src/services/soundcloud/api.ts and mappers.ts). A rejected id is fetched anew once.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -14,6 +15,12 @@ const PREVIEW_MS: f64 = 31_000.0;
 const DAY_MS: f64 = 24.0 * 3600.0 * 1000.0;
 
 static CLIENT_ID: Mutex<Option<String>> = Mutex::new(None);
+/// when a new client id was last looked for because one was refused: a song refused for another
+/// reason must not read SoundCloud's whole site again for each of its formats
+static REFRESHED: Mutex<Option<Instant>> = Mutex::new(None);
+const REFRESH_EVERY: Duration = Duration::from_secs(300);
+/// an answer that never came or "too many requests": asked again after these
+const RETRY_AFTER_MS: [u64; 2] = [400, 1500];
 
 /// SoundCloud's own client id, read from its site's scripts and kept for a day in
 /// soundcloud.json (the file the Tauri build keeps too)
@@ -47,30 +54,57 @@ fn client_id(force: bool) -> Result<String, String> {
     cached.map(|c| c.0).ok_or_else(|| "SoundCloud: client id не найден".to_string())
 }
 
-/// GET from api-v2; a rejected client id is refreshed once
+/// GET from api-v2. A slip of the network, "too many requests" or a server error is tried again
+/// at once: one of them used to be enough for a song to play from its YouTube copy.
 pub fn get(path: &str, params: &[(&str, &str)]) -> Result<Value, String> {
     crate::services::region::guard_soundcloud()?;
+    let mut tries = 0;
+    loop {
+        let asked = Instant::now();
+        match get_once(path, params) {
+            Ok(v) => return Ok(v),
+            // a connection that hung for long is not a slip: another way to play is faster
+            Err((true, _)) if tries < RETRY_AFTER_MS.len() && asked.elapsed() < Duration::from_secs(5) => {
+                std::thread::sleep(Duration::from_millis(RETRY_AFTER_MS[tries]));
+                tries += 1;
+            }
+            Err((_, e)) => return Err(e),
+        }
+    }
+}
+
+/// one question; the error says whether asking again may help. A rejected client id is
+/// refreshed once
+fn get_once(path: &str, params: &[(&str, &str)]) -> Result<Value, (bool, String)> {
+    let fixed = |e: String| (false, e);
     for attempt in 0..2 {
         let base = if path.starts_with("http") { path.to_string() } else { format!("{API}{path}") };
-        let mut url = url::Url::parse(&base).map_err(|e| e.to_string())?;
+        let mut url = url::Url::parse(&base).map_err(|e| fixed(e.to_string()))?;
+        if attempt > 0 {
+            let mut last = REFRESHED.lock().unwrap();
+            if last.is_some_and(|t| t.elapsed() < REFRESH_EVERY) {
+                break;
+            }
+            *last = Some(Instant::now());
+        }
         {
             let mut q = url.query_pairs_mut();
             for (k, v) in params {
                 q.append_pair(k, v);
             }
-            q.append_pair("client_id", &client_id(attempt > 0)?);
+            q.append_pair("client_id", &client_id(attempt > 0).map_err(|e| (true, e))?);
         }
-        let res = super::http::get(url.as_str(), &[])?;
+        let res = super::http::get(url.as_str(), &[]).map_err(|e| (true, e))?;
         let status = res.status().as_u16();
         if status == 401 || status == 403 {
             continue;
         }
         if !res.status().is_success() {
-            return Err(format!("SoundCloud ответил {status}"));
+            return Err((status == 429 || status >= 500, format!("SoundCloud ответил {status}")));
         }
-        return res.json().map_err(|e| e.to_string());
+        return res.json().map_err(|e| (true, e.to_string()));
     }
-    Err("SoundCloud отклонил запрос".into())
+    Err(fixed("SoundCloud отклонил запрос".into()))
 }
 
 /// SoundCloud serves "-large" (100px) artwork by default; ask for a bigger one

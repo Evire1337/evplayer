@@ -138,6 +138,11 @@ struct Core {
     /// the listening session of the song playing (statistics count a session once)
     session: String,
     session_track: Option<Track>,
+    /// grows when another list becomes the queue: similar songs looked up for the old one stay out
+    queue_gen: u64,
+    /// how often the song playing broke off and was taken up again, and where it last did
+    breaks: u32,
+    broke_at: f64,
 }
 
 /// what a person asks the player to do (src/player/engine.ts PlayerAction): during a listening
@@ -226,6 +231,9 @@ impl Player {
             device_check: Instant::now(),
             session: String::new(),
             session_track: None,
+            queue_gen: 0,
+            breaks: 0,
+            broke_at: 0.0,
         };
         let me = Arc::new(Self { steer: Mutex::new(None), follower: AtomicBool::new(false), core: Mutex::new(core), wake: Condvar::new(), resolver, notify: Box::new(notify) });
         me.apply_sound();
@@ -350,6 +358,7 @@ impl Player {
         let (queue, index) = if c.view.shuffle { (queue::shuffled(&tracks, Some(&tracks[start].id)), 0) } else { (tracks, start) };
         c.view.queue = queue;
         c.view.index = index;
+        c.queue_gen += 1;
         self.load(&mut c);
         drop(c);
         self.changed();
@@ -372,6 +381,7 @@ impl Player {
                 let (q, i) = if c.view.shuffle { (queue::shuffled(&tracks, Some(&track.id)), 0) } else { (tracks.clone(), index) };
                 c.view.queue = q;
                 c.view.index = i;
+                c.queue_gen += 1;
                 c.source_ids = if source.is_some() { tracks.iter().map(|t| t.id.clone()).collect() } else { Default::default() };
                 c.source = source;
                 c.drop_prepared();
@@ -427,6 +437,10 @@ impl Player {
             }
             Status::Paused => {
                 if c.engine.ensure_running().is_ok() {
+                    // the queue had run out: play starts the last song over
+                    if c.deck.as_ref().is_some_and(|d| d.ended.load(Ordering::Relaxed)) {
+                        c.seek_to(0.0);
+                    }
                     c.engine.set_paused(false);
                     c.view.status = if c.deck.as_ref().is_some_and(|d| d.ready.load(Ordering::Relaxed)) { Status::Playing } else { Status::Loading };
                     c.paused_since = None;
@@ -625,6 +639,10 @@ impl Player {
             return;
         }
         self.play_queue(vec![seed.clone()], 0, None);
+        // with autoplay on, the similar songs are already being looked up for a queue this short
+        if self.core.lock().unwrap().radio_busy {
+            return;
+        }
         let me = self.clone();
         std::thread::spawn(move || {
             let mut exclude = std::collections::HashSet::new();
@@ -632,7 +650,7 @@ impl Player {
             let more = me.resolver.similar(&seed, &exclude);
             let mut c = me.core.lock().unwrap();
             if c.view.current().is_some_and(|t| t.id == seed.id) {
-                c.view.queue.extend(more);
+                c.append(more);
             }
             drop(c);
             me.changed();
@@ -683,6 +701,12 @@ impl Player {
 
     /// start the current song from its first working source
     fn load(self: &Arc<Self>, c: &mut Core) {
+        self.load_from(c, false);
+    }
+
+    /// `again`: the song broke off (a long pause, a network away for a while) and is taken up
+    /// where it was, from a fresh address: the same listen, not a new one
+    fn load_from(self: &Arc<Self>, c: &mut Core, again: bool) {
         let Some(track) = c.view.current().cloned() else { return };
         c.token += 1;
         c.cancel.store(true, Ordering::Relaxed);
@@ -702,7 +726,12 @@ impl Player {
         c.view.copy = None;
         c.view.quality = None;
         c.view.buffered = 0.0;
-        self.begin(c, &track);
+        c.play_when_extended = false;
+        if again {
+            c.last_pos = -1.0;
+        } else {
+            self.begin(c, &track);
+        }
         if let Err(e) = c.engine.ensure_running() {
             c.view.status = Status::Error;
             c.view.error = Some(format!("Звук не выводится: {e}"));
@@ -713,15 +742,32 @@ impl Player {
         let token = c.token;
         let cancel = c.cancel.clone();
         let me = self.clone();
-        let _ = std::thread::Builder::new().name("load".into()).spawn(move || me.load_worker(track, token, cancel));
+        let _ = std::thread::Builder::new().name("load".into()).spawn(move || {
+            // a song taken up again waits for the network a little longer each time
+            let waits: &[u64] = if again { &[0, 2, 5, 10] } else { &[0] };
+            for (i, wait) in waits.iter().enumerate() {
+                let until = Instant::now() + Duration::from_secs(*wait);
+                while Instant::now() < until {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if me.clone().load_worker(track.clone(), token, cancel.clone(), i + 1 == waits.len()) {
+                    return;
+                }
+            }
+        });
     }
 
-    fn load_worker(self: Arc<Self>, track: Track, token: u64, cancel: Arc<AtomicBool>) {
+    /// true when it is done with (playing, or given way to another song); `last`: no source
+    /// worked and there is no further try, so the song is said to have failed
+    fn load_worker(self: Arc<Self>, track: Track, token: u64, cancel: Arc<AtomicBool>, last: bool) -> bool {
         let mut last_error: Option<String> = None;
         let mut started = false;
         for candidate in self.resolver.clone().candidates(&track, cancel.clone()) {
             if cancel.load(Ordering::Relaxed) {
-                return;
+                return true;
             }
             let candidate = match candidate {
                 Ok(c) => c,
@@ -733,10 +779,13 @@ impl Player {
             let deck = {
                 let mut c = self.core.lock().unwrap();
                 if c.token != token {
-                    return;
+                    return true;
                 }
                 let active = c.active;
-                let at = std::mem::take(&mut c.resume_at);
+                // where the song is to start (moved if the time was dragged meanwhile): the same
+                // for every source tried, not only the first
+                c.resume_at = 0.0;
+                let at = c.view.position_ms;
                 let deck = c.engine.load(active, candidate.spec.clone(), at);
                 c.engine.set_gain(active, 1.0);
                 c.engine.play(active, true);
@@ -747,7 +796,7 @@ impl Player {
             let since = Instant::now();
             let outcome = loop {
                 if cancel.load(Ordering::Relaxed) {
-                    return;
+                    return true;
                 }
                 if let Some(e) = deck.error() {
                     break Err(e);
@@ -764,7 +813,7 @@ impl Player {
                 Ok(()) => {
                     let mut c = self.core.lock().unwrap();
                     if c.token != token {
-                        return;
+                        return true;
                     }
                     c.failed_in_a_row = 0;
                     c.view.status = if c.engine.shared.paused.load(Ordering::Relaxed) { Status::Paused } else { Status::Playing };
@@ -780,11 +829,12 @@ impl Player {
                 }
                 Err(e) => {
                     eprintln!("[player] this source did not play, trying the next: {e}");
+                    self.resolver.failed(&track, &candidate);
                     last_error = Some(e);
                 }
             }
         }
-        if !started && !cancel.load(Ordering::Relaxed) {
+        if !started && last && !cancel.load(Ordering::Relaxed) {
             let mut c = self.core.lock().unwrap();
             if c.token == token {
                 let msg = last_error.unwrap_or_else(|| "Не нашлось, откуда взять звук этой песни".into());
@@ -793,6 +843,31 @@ impl Player {
             drop(c);
             self.changed();
         }
+        started || last || cancel.load(Ordering::Relaxed)
+    }
+
+    /// The song playing broke off in the middle: it is taken up again from there (the address
+    /// ran out during a long pause, the network was away). Only when that keeps happening does
+    /// the next song play.
+    fn broke_off(self: &Arc<Self>, c: &mut Core, error: &str) {
+        let pos = c.view.position_ms;
+        if pos > c.broke_at + 30_000.0 {
+            c.breaks = 0;
+        }
+        if c.breaks >= 3 {
+            return c.failed(error);
+        }
+        if c.view.duration_ms > 0.0 && pos > c.view.duration_ms - 3000.0 {
+            // nothing worth going back for
+            return self.advance(c, false);
+        }
+        c.breaks += 1;
+        c.broke_at = pos;
+        c.resume_at = pos;
+        if let Some(t) = c.view.current().cloned() {
+            self.resolver.stale(&t, c.view.copy.as_ref());
+        }
+        self.load_from(c, true);
     }
 
     /// what happens when a song starts, however it started
@@ -804,6 +879,8 @@ impl Player {
         c.heard_ms = 0.0;
         c.last_pos = -1.0;
         c.counted = false;
+        c.breaks = 0;
+        c.broke_at = 0.0;
         if !c.first_track {
             // effects that are not kept reset with the song
             let fx = state::get().effects.read().unwrap().clone();
@@ -830,7 +907,7 @@ impl Player {
                     c.view.index = 0;
                     self.load(c);
                 } else {
-                    c.engine.set_paused(true);
+                    c.stop_sound();
                     c.view.status = Status::Paused;
                 }
             }
@@ -865,21 +942,29 @@ impl Player {
         let mut exclude: std::collections::HashSet<String> = c.view.queue[from..].iter().map(|t| t.id.clone()).collect();
         exclude.extend(c.view.queue[from..].iter().map(resolve::song_key));
         let index_then = c.view.index;
+        let gen = c.queue_gen;
         let me = self.clone();
         std::thread::spawn(move || {
             let more = me.resolver.similar(&seed, &exclude);
             let mut c = me.core.lock().unwrap();
             c.radio_busy = false;
             let play = std::mem::take(&mut c.play_when_extended);
+            if c.queue_gen != gen {
+                // another list plays now: these belong to the old one. The new one may be short too
+                if play || c.view.index + 2 >= c.view.queue.len() && c.view.repeat == Repeat::Off && state::get().settings.read().unwrap().autoplay {
+                    me.extend_with_similar(&mut c, play);
+                }
+                return;
+            }
             if more.is_empty() {
                 if play {
-                    c.engine.set_paused(true);
+                    c.stop_sound();
                     c.view.status = Status::Paused;
                     c.view.error = Some("Не нашлось похожих треков".into());
                 }
             } else {
-                c.view.queue.extend(more);
-                if play && c.view.index == index_then {
+                c.append(more);
+                if play && c.view.index == index_then && index_then + 1 < c.view.queue.len() {
                     c.view.index = index_then + 1;
                     c.resume_at = 0.0;
                     me.load(&mut c);
@@ -910,9 +995,13 @@ impl Player {
         std::thread::spawn(move || {
             let first = me.resolver.clone().candidates(&track, cancel.clone()).find_map(|r| r.ok());
             let mut c = me.core.lock().unwrap();
-            let still = c.token == token && c.preparing.as_ref().is_some_and(|(_, i, id)| *i == index && *id == track.id);
+            // given up meanwhile (another song plays, another one was looked up in its place)
+            if c.token != token || !c.preparing.as_ref().is_some_and(|(t, i, id)| *t == token && *i == index && *id == track.id) {
+                return;
+            }
             c.preparing = None;
-            if !still {
+            // still the song that comes next: the queue may have been changed meanwhile
+            if !c.is_next(index, &track.id) {
                 return;
             }
             let Some(Candidate { spec, via, quality }) = first else {
@@ -922,11 +1011,9 @@ impl Player {
             let spare = 1 - c.active;
             let deck = c.engine.load(spare, spec, 0.0);
             c.engine.set_gain(spare, 1.0);
-            // with no crossfade the next song follows the end itself, between two samples
-            let crossfade = state::get().settings.read().unwrap().crossfade;
-            let armed = crossfade <= 0.0;
-            c.engine.arm(spare, armed);
-            c.prepared = Some(Prepared { index, track, deck, route: via.as_ref().map(|t| t.source), copy: via, quality, armed });
+            // it is armed once it can really play (tick): a source that turns out dead must not
+            // take over, there would be silence with the next song's name on screen
+            c.prepared = Some(Prepared { index, track, deck, route: via.as_ref().map(|t| t.source), copy: via, quality, armed: false });
         });
     }
 
@@ -956,6 +1043,9 @@ impl Player {
             c.engine.play(new, true);
             c.engine.unload(old);
         }
+        // pressed while paused: the sound card may be resting
+        let _ = c.engine.ensure_running();
+        c.paused_since = None;
         c.engine.set_paused(false);
         c.deck = Some(p.deck.clone());
         c.view.index = p.index;
@@ -976,6 +1066,12 @@ impl Player {
         let old = c.active;
         c.active = 1 - old;
         c.engine.unload(old);
+        if !c.is_next(p.index, &p.track.id) {
+            // the queue was changed in the very last moment: the right song instead
+            c.view.index = queue::next_index(c.view.queue.len(), c.view.index, c.view.repeat, false).unwrap_or(c.view.index);
+            c.resume_at = 0.0;
+            return self.load(c);
+        }
         c.token += 1;
         c.deck = Some(p.deck.clone());
         c.view.index = p.index;
@@ -1031,10 +1127,15 @@ impl Player {
                 // the song broke off in the middle
                 if deck.ended.load(Ordering::Relaxed) {
                     if let Some(e) = deck.error() {
-                        c.failed(&e);
+                        self.broke_off(&mut c, &e);
                         changed = true;
                     } else if c.prepared.as_ref().is_some_and(|p| p.armed) {
-                        // the sound card's thread switches by itself; nothing to do here
+                        // the sound card's thread switches by itself, unless it was armed a moment
+                        // after the end: then the switch is made here
+                        if c.engine.shared.switched.load(Ordering::Relaxed) == c.switched_seen {
+                            self.transition(&mut c, 0.0);
+                            changed = true;
+                        }
                     } else if self.following() {
                         // a guest: the host's player moves on, and this one follows it
                     } else {
@@ -1049,7 +1150,20 @@ impl Player {
                     if duration > 0.0 && left < PREPARE_BEFORE_MS + fade * 1000.0 && c.prepared.is_none() && c.fading_until.is_none() && !self.following() {
                         self.prepare_next(&mut c);
                     }
+                    // the next song's source is dead: it starts the full way at its turn
+                    if let Some(id) = c.prepared.as_ref().filter(|p| p.deck.error().is_some()).map(|p| p.track.id.clone()) {
+                        c.drop_prepared();
+                        c.prepare_skip = Some(id);
+                    }
                     let ready = c.prepared.as_ref().is_some_and(|p| p.deck.ready.load(Ordering::Relaxed));
+                    // with no crossfade the next song follows the end itself, between two samples
+                    if ready && fade <= 0.0 && c.prepared.as_ref().is_some_and(|p| !p.armed) {
+                        let spare = 1 - c.active;
+                        c.engine.arm(spare, true);
+                        if let Some(p) = c.prepared.as_mut() {
+                            p.armed = true;
+                        }
+                    }
                     if fade > 0.0 && ready && duration > 0.0 && left <= fade * 1000.0 && c.view.repeat != Repeat::One && c.fading_until.is_none() {
                         self.transition(&mut c, (left / 1000.0).min(fade));
                         changed = true;
@@ -1083,6 +1197,11 @@ impl Player {
                 }
                 changed = true;
             }
+        }
+        // the sound card could not be opened when it changed: tried again until it can
+        if c.device_check.elapsed() > Duration::from_secs(2) && !c.engine.is_running() && matches!(c.view.status, Status::Playing | Status::Loading) {
+            c.device_check = Instant::now();
+            let _ = c.engine.ensure_running();
         }
         // a long pause lets the sound card go
         if let Some(since) = c.paused_since {
@@ -1233,6 +1352,23 @@ impl Core {
         }
     }
 
+    /// nothing plays any more: silence, and the sound card may rest after a while
+    fn stop_sound(&mut self) {
+        self.engine.set_paused(true);
+        self.paused_since = Some(Instant::now());
+    }
+
+    /// songs added at the end, without those already in the queue
+    fn append(&mut self, more: Vec<Track>) {
+        let have: std::collections::HashSet<String> = self.view.queue.iter().map(|t| t.id.clone()).collect();
+        self.view.queue.extend(more.into_iter().filter(|t| !have.contains(&t.id)));
+    }
+
+    /// does this song come next by itself
+    fn is_next(&self, index: usize, id: &str) -> bool {
+        queue::next_index(self.view.queue.len(), self.view.index, self.view.repeat, false) == Some(index) && self.view.queue.get(index).is_some_and(|t| t.id == id)
+    }
+
     fn drop_prepared(&mut self) {
         self.preparing = None;
         if self.prepared.take().is_some() && self.fading_until.is_none() {
@@ -1243,10 +1379,12 @@ impl Core {
 
     /// the queue changed under the prepared song: get the right one ready instead
     fn check_prepared(&mut self) {
-        let next = queue::next_index(self.view.queue.len(), self.view.index, self.view.repeat, false);
-        let ok = self.prepared.as_ref().map(|p| Some(p.index) == next && self.view.queue.get(p.index).map(|t| t.id == p.track.id).unwrap_or(false)).unwrap_or(true);
-        if !ok {
+        if self.prepared.as_ref().is_some_and(|p| !self.is_next(p.index, &p.track.id)) {
             self.drop_prepared();
+        }
+        // one still being looked up counts too: it would take the place of the right song
+        if self.preparing.as_ref().is_some_and(|(_, i, id)| !self.is_next(*i, id)) {
+            self.preparing = None;
         }
     }
 
@@ -1256,6 +1394,7 @@ impl Core {
         let message = message.trim_end_matches(['.', ' ']);
         if self.failed_in_a_row >= MAX_FAILED_IN_A_ROW {
             self.failed_in_a_row = 0;
+            self.stop_sound();
             self.view.status = Status::Error;
             self.view.error = Some(format!("{message}. Подряд не включилось {MAX_FAILED_IN_A_ROW} треков — проверьте интернет"));
             return;

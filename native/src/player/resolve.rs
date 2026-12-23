@@ -29,12 +29,16 @@ pub type Candidates = Box<dyn Iterator<Item = Result<Candidate, String>> + Send>
 pub trait Resolve: Send + Sync {
     fn candidates(self: Arc<Self>, track: &Track, cancel: Arc<AtomicBool>) -> Candidates;
     fn similar(&self, seed: &Track, exclude: &HashSet<String>) -> Vec<Track>;
+    /// this source of the song did not play: what was remembered for it is not used again
+    fn failed(&self, _track: &Track, _source: &Candidate) {}
+    /// the song broke off while playing (from `copy`, when it was one): a fresh address next time
+    fn stale(&self, _track: &Track, _copy: Option<&Track>) {}
 }
 
 /// how many uploads of the same song are tried (one can be protected, another not)
 const COPIES_TRIED: usize = 3;
 /// how long the look for an uncensored twin may delay the start of a song
-const TWIN_WAIT: Duration = Duration::from_millis(2500);
+const TWIN_WAIT: Duration = Duration::from_millis(5000);
 /// remembered similar songs are good this long
 const SIMILAR_TTL: Duration = Duration::from_secs(30 * 60);
 
@@ -52,10 +56,11 @@ impl Resolver {
         Arc::new(Self { library, offline, yt_matches: Default::default(), sc_matches: Default::default(), twins: Default::default(), similar_cache: Default::default() })
     }
 
-    /// the song's recording on YouTube Music
-    fn youtube_match(&self, track: &Track) -> Option<Track> {
+    /// the song's recording on YouTube Music; an error when YouTube did not answer (which is not
+    /// "there is no such song", and is said as what it is)
+    fn youtube_match(&self, track: &Track) -> Result<Option<Track>, String> {
         if let Some(m) = self.yt_matches.lock().unwrap().get(&track.id) {
-            return m.clone();
+            return Ok(m.clone());
         }
         // with the artist first; then the title alone (an uploader's name is often not the artist's)
         let mut queries = vec![search_query_for(track)];
@@ -64,17 +69,30 @@ impl Resolver {
             queries.push(alone);
         }
         let mut found = None;
+        let mut answered = false;
+        let mut problem = String::new();
         for q in queries.into_iter().filter(|q| !q.is_empty()) {
-            let Ok(list) = youtube::search(&q) else { continue };
-            let mut ranked: Vec<Track> = list.into_iter().filter(|t| is_same_recording(track, t, true)).collect();
+            let list = match youtube::search(&q) {
+                Ok(l) => l,
+                Err(e) => {
+                    problem = e;
+                    continue;
+                }
+            };
+            answered = true;
+            let mut ranked: Vec<Track> = list.into_iter().filter(|t| is_same_recording(track, t, true) && no_cleaner(track, t)).collect();
             ranked.sort_by(|a, b| copy_order(track, a, b));
             if let Some(t) = ranked.into_iter().next() {
                 found = Some(t);
                 break;
             }
         }
+        // no answer is not "there is none": it is asked again the next time
+        if !answered && !problem.is_empty() {
+            return Err(problem);
+        }
         self.yt_matches.lock().unwrap().insert(track.id.clone(), found.clone());
-        found
+        Ok(found)
     }
 
     /// uploads of the same song on SoundCloud, most alike first
@@ -82,8 +100,8 @@ impl Resolver {
         if let Some(m) = self.sc_matches.lock().unwrap().get(&track.id) {
             return m.clone();
         }
-        let found = soundcloud::search(&search_query_for(track)).map(|r| r.0).unwrap_or_default();
-        let mut scored: Vec<(f64, Track)> = found.into_iter().filter(|t| !t.preview && is_same_recording(track, t, false)).map(|t| (match_score(track, &t), t)).collect();
+        let Ok((found, _)) = soundcloud::search(&search_query_for(track)) else { return vec![] };
+        let mut scored: Vec<(f64, Track)> = found.into_iter().filter(|t| t.id != track.id && !t.preview && is_same_recording(track, t, false) && no_cleaner(track, t)).map(|t| (match_score(track, &t), t)).collect();
         scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let out: Vec<Track> = scored.into_iter().take(COPIES_TRIED).map(|x| x.1).collect();
         self.sc_matches.lock().unwrap().insert(track.id.clone(), out.clone());
@@ -126,38 +144,45 @@ impl Resolver {
         Ok(Candidate { quality: Some(d.quality()), spec: Spec::Http { url: d.url, user_agent: Some(d.user_agent.to_string()) }, via })
     }
 
-    fn soundcloud_candidates(&self, id: &str, via: Option<Track>, out: &mut Vec<Result<Candidate, String>>, cancel: &AtomicBool) -> bool {
+    /// a SoundCloud upload's formats, best first: the address of each is asked for only when the
+    /// one before did not play (asking for all of them first delayed every song)
+    fn soundcloud_candidates(&self, id: &str, via: Option<Track>, out: &mut Found) {
         match soundcloud::streams(id) {
-            Ok(list) => {
-                let mut any = false;
-                for t in list {
-                    if cancel.load(Ordering::Relaxed) {
-                        return any;
-                    }
-                    match soundcloud::stream_url(&t) {
-                        Ok(s) => {
-                            let spec = if s.hls { Spec::Hls { url: s.url } } else { Spec::Http { url: s.url, user_agent: None } };
-                            out.push(Ok(Candidate { spec, via: via.clone(), quality: Some(s.quality) }));
-                            any = true;
-                        }
-                        Err(e) => out.push(Err(e)),
-                    }
-                }
-                any
-            }
-            Err(e) => {
-                out.push(Err(e));
-                false
-            }
+            Ok(list) => out.then.extend(list.into_iter().map(|t| {
+                let via = via.clone();
+                Box::new(move |out: &mut Found| {
+                    out.ready.push(soundcloud::stream_url(&t).map(|s| {
+                        let spec = if s.hls { Spec::Hls { url: s.url } } else { Spec::Http { url: s.url, user_agent: None } };
+                        Candidate { spec, via, quality: Some(s.quality) }
+                    }));
+                }) as Step
+            })),
+            Err(e) => out.ready.push(Err(e)),
         }
+    }
+
+    /// The song's full recording in another SoundCloud upload, for a song SoundCloud itself gives
+    /// only as a 30-second preview or protected: it stays on SoundCloud. Only an upload that
+    /// is as good as certainly the same: the same version, the same length to three seconds.
+    fn soundcloud_twins(&self, track: &Track) -> Vec<Track> {
+        self.soundcloud_matches(track).into_iter().filter(|t| (t.duration_ms - track.duration_ms).abs() <= 3000.0 && match_score(track, t) >= 0.9).collect()
     }
 }
 
 /// A list made a step at a time: each step runs only when the player asks for the next way
 /// (the next step is often a search on another service, worth doing only when needed).
+type Step = Box<dyn FnOnce(&mut Found) + Send>;
+
+/// what a step found: ways to play, and further steps to go through before the ones after it
+#[derive(Default)]
+struct Found {
+    ready: Vec<Result<Candidate, String>>,
+    then: Vec<Step>,
+}
+
 struct Steps {
     ready: std::collections::VecDeque<Result<Candidate, String>>,
-    steps: std::collections::VecDeque<Box<dyn FnOnce(&mut Vec<Result<Candidate, String>>) + Send>>,
+    steps: std::collections::VecDeque<Step>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -172,9 +197,12 @@ impl Iterator for Steps {
                 return Some(c);
             }
             let step = self.steps.pop_front()?;
-            let mut out = Vec::new();
+            let mut out = Found::default();
             step(&mut out);
-            self.ready.extend(out);
+            self.ready.extend(out.ready);
+            for s in out.then.into_iter().rev() {
+                self.steps.push_front(s);
+            }
         }
     }
 }
@@ -186,7 +214,7 @@ impl Resolve for Resolver {
         if let Some(path) = self.offline.path_of(&track.id) {
             ready.push_back(Ok(Candidate { spec: Spec::File(path), via: None, quality: None }));
         }
-        let mut steps: std::collections::VecDeque<Box<dyn FnOnce(&mut Vec<Result<Candidate, String>>) + Send>> = Default::default();
+        let mut steps: std::collections::VecDeque<Step> = Default::default();
         let t = track.clone();
         match track.source {
             Source::Local => {
@@ -196,23 +224,33 @@ impl Resolve for Resolver {
                 }
             }
             Source::Soundcloud => {
-                let c1 = cancel.clone();
+                let t1 = t.clone();
+                let me = self.clone();
+                steps.push_back(Box::new(move |out| me.soundcloud_candidates(&t1.id, None, out)));
+                // then the same recording uploaded in full by someone else, still on SoundCloud
                 let t1 = t.clone();
                 let me = self.clone();
                 steps.push_back(Box::new(move |out| {
-                    me.soundcloud_candidates(&t1.id, None, out, &c1);
+                    for copy in me.soundcloud_twins(&t1) {
+                        let me = me.clone();
+                        out.then.push(Box::new(move |out| me.soundcloud_candidates(&copy.id.clone(), Some(copy), out)));
+                    }
                 }));
                 let me = self.clone();
                 steps.push_back(Box::new(move |out| {
                     // the full recording from YouTube Music, with the SoundCloud cover and names
-                    match me.youtube_match(&t) {
+                    let found = match me.youtube_match(&t) {
+                        Ok(f) => f,
+                        Err(e) => return out.ready.push(Err(e)),
+                    };
+                    match found {
                         // the copy itself may be the censored version: its uncensored twin plays instead
                         Some(copy) => match youtube::video_id_of(&me.uncensored_twin(&copy).map(|x| x.id).unwrap_or_else(|| copy.id.clone())).map(str::to_string) {
-                            Some(vid) => out.push(me.youtube_candidate(&vid, Some(copy)).map_err(|e| format!("копия с YouTube Music не включилась: {e}"))),
-                            None => out.push(Err("на YouTube Music эта песня не нашлась".into())),
+                            Some(vid) => out.ready.push(me.youtube_candidate(&vid, Some(copy)).map_err(|e| format!("копия с YouTube Music не включилась: {e}"))),
+                            None => out.ready.push(Err("на YouTube Music эта песня не нашлась".into())),
                         },
-                        None if t.preview => out.push(Err("SoundCloud даёт только 30-секундный отрывок, а на YouTube Music эта песня не нашлась".into())),
-                        None => out.push(Err("на YouTube Music эта песня не нашлась".into())),
+                        None if t.preview => out.ready.push(Err("SoundCloud даёт только 30-секундный отрывок, а на YouTube Music эта песня не нашлась".into())),
+                        None => out.ready.push(Err("на YouTube Music эта песня не нашлась".into())),
                     }
                 }));
             }
@@ -224,27 +262,41 @@ impl Resolve for Resolver {
                     let twin = me.uncensored_twin(&t1);
                     let id = twin.as_ref().map(|x| x.id.clone()).unwrap_or_else(|| t1.id.clone());
                     if let Some(vid) = youtube::video_id_of(&id) {
-                        out.push(me.youtube_candidate(vid, None));
+                        out.ready.push(me.youtube_candidate(vid, None));
                     }
                 }));
-                let c1 = cancel.clone();
                 let me = self.clone();
                 steps.push_back(Box::new(move |out| {
                     let copies = me.soundcloud_matches(&t);
                     if copies.is_empty() {
-                        out.push(Err("Не получилось включить ни YouTube, ни копии с SoundCloud".into()));
+                        out.ready.push(Err("Не получилось включить ни YouTube, ни копии с SoundCloud".into()));
                     }
                     for copy in copies {
-                        if c1.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let id = copy.id.clone();
-                        me.soundcloud_candidates(&id, Some(copy), out, &c1);
+                        let me = me.clone();
+                        out.then.push(Box::new(move |out| me.soundcloud_candidates(&copy.id.clone(), Some(copy), out)));
                     }
                 }));
             }
         }
         Box::new(Steps { ready, steps, cancel })
+    }
+
+    fn failed(&self, track: &Track, source: &Candidate) {
+        self.stale(track, source.via.as_ref());
+    }
+
+    fn stale(&self, track: &Track, copy: Option<&Track>) {
+        for t in [Some(track), copy].into_iter().flatten() {
+            if let Some(vid) = youtube::video_id_of(&t.id) {
+                youtube::forget(vid);
+            }
+            // the uncensored twin that may have played in its place
+            if let Some(Some(twin)) = self.twins.lock().unwrap().get(&t.id) {
+                if let Some(vid) = youtube::video_id_of(&twin.id) {
+                    youtube::forget(vid);
+                }
+            }
+        }
     }
 
     fn similar(&self, seed: &Track, exclude: &HashSet<String>) -> Vec<Track> {
@@ -282,6 +334,12 @@ impl Resolve for Resolver {
         skip.insert(song_key(seed));
         unique_songs(all, &skip).into_iter().take(25).collect()
     }
+}
+
+/// a copy said to be censored ("Clean", "Radio Edit", «без мата») never stands in for a song that
+/// is not: it would play bleeped
+fn no_cleaner(wanted: &Track, copy: &Track) -> bool {
+    !super::matching::is_censored(&copy.title) || super::matching::is_censored(&wanted.title)
 }
 
 fn interleave(a: Vec<Track>, b: Vec<Track>) -> Vec<Track> {

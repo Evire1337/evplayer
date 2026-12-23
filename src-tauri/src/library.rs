@@ -602,8 +602,10 @@ mod tests {
     #[test]
     fn id_matches_the_electron_version() {
         // sha1("/music/a.mp3") — the Electron version hashed path.resolve(file).toLowerCase()
-        let id = local_track_id(Path::new("/music/A.mp3"));
-        let expect = sha1_smol::Sha1::from("/music/a.mp3").digest().to_string();
+        // (on Windows that path starts with a drive and has backslashes)
+        let (file, resolved) = if cfg!(windows) { ("C:/music/A.mp3", "c:\\music\\a.mp3") } else { ("/music/A.mp3", "/music/a.mp3") };
+        let id = local_track_id(Path::new(file));
+        let expect = sha1_smol::Sha1::from(resolved).digest().to_string();
         assert_eq!(id, format!("local:{}", &expect[..20]));
     }
 }

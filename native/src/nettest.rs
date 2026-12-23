@@ -627,3 +627,45 @@ fn net_library_uncensored_twins() {
     }
     println!("twins {found}, turned down {turned}");
 }
+
+/// Which source a SoundCloud song really plays from: for the songs of each query (EVP_Q, several
+/// with commas), the first way to play that gives two seconds of sound
+#[test]
+#[ignore]
+fn net_soundcloud_stays_on_soundcloud() {
+    init();
+    let q = std::env::var("EVP_Q").unwrap_or_else(|_| "The Weeknd,Drake,Eminem,Billie Eilish,Daft Punk,phonk,hardtekk,kizaru".into());
+    let st = crate::state::get();
+    let r = crate::player::resolve::Resolver::new(crate::library::Library::new(st.data_dir.clone()), crate::offline::Offline::new(&st.data_dir));
+    use crate::player::resolve::Resolve;
+    let lines: Vec<Vec<(u8, String)>> = std::thread::scope(|s| {
+        let hs: Vec<_> = q.split(',').map(|q| {
+            let r = r.clone();
+            s.spawn(move || {
+                let (tracks, _) = soundcloud::search(q.trim()).expect("search");
+                tracks.iter().take(5).map(|t| {
+                    let started = Instant::now();
+                    for c in r.clone().candidates(t, Arc::new(AtomicBool::new(false))) {
+                        let Ok(c) = c else { continue };
+                        if let Ok((peak, ..)) = decode_some(c.spec.clone(), 2.0) {
+                            let (k, from) = match &c.via {
+                                None => (0, "SoundCloud".to_string()),
+                                Some(v) if v.source == crate::model::Source::Soundcloud => (1, format!("SC COPY {} — {} ({:.0}s)", v.artist_line(), v.title, v.duration_ms / 1000.0)),
+                                Some(v) => (2, format!("YOUTUBE {} — {} ({:.0}s)", v.artist_line(), v.title, v.duration_ms / 1000.0)),
+                            };
+                            return (k, format!("{} — {} ({:.0}s){} -> {from} [{:?}, peak {peak:.2}, {:.1}s]", t.artist_line(), t.title, t.duration_ms / 1000.0, if t.preview { " PREVIEW" } else { "" }, c.quality, started.elapsed().as_secs_f32()));
+                        }
+                    }
+                    (3, format!("{} — {} -> NOTHING", t.artist_line(), t.title))
+                }).collect::<Vec<_>>()
+            })
+        }).collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let all: Vec<_> = lines.into_iter().flatten().collect();
+    for (k, l) in &all {
+        println!("{k} {l}");
+    }
+    let n = |k: u8| all.iter().filter(|x| x.0 == k).count();
+    println!("SoundCloud {}, its other uploads {}, YouTube {}, nothing {}", n(0), n(1), n(2), n(3));
+}

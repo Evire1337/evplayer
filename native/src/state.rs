@@ -54,7 +54,7 @@ pub fn init(data_dir: PathBuf) -> &'static Arc<State> {
         });
         let mut settings: Settings = kv::read_state(&kv, SETTINGS).unwrap_or_default();
         // an app that was in use before there was a choice stays Russian (as in the page)
-        if kv.get(SETTINGS).is_some() && !settings.rest.contains_key("language") && settings.language == crate::store::state::Language::Auto {
+        if kv.get(SETTINGS).is_some() && !kv::has_field(&kv, SETTINGS, "language") && settings.language == crate::store::state::Language::Auto {
             settings.language = crate::store::state::Language::Ru;
         }
         let library: Library = kv::read_state(&kv, LIBRARY).unwrap_or_default();

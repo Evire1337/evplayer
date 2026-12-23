@@ -18,6 +18,8 @@ pub struct Engine {
     pub shared: Arc<Shared>,
     cmds: rtrb::Producer<Cmd>,
     fx: rtrb::Producer<super::dsp::Params>,
+    /// settings that found the ring full (the sound card rests): sent when there is room
+    fx_waiting: Option<super::dsp::Params>,
     trash: rtrb::Consumer<DeckIn>,
     mixer: Arc<Mutex<Mixer>>,
     stream: Option<cpal::Stream>,
@@ -36,7 +38,7 @@ impl Engine {
         let (ttx, trash) = rtrb::RingBuffer::new(16);
         let (fx, fx_rx) = rtrb::RingBuffer::new(32);
         let mixer = Arc::new(Mutex::new(Mixer::with_fx(crx, ttx, shared.clone(), 48_000, Some(fx_rx))));
-        Self { shared, cmds, fx, trash, mixer, stream: None, running: false, decks: [None, None], device: String::new(), device_id: String::new() }
+        Self { shared, cmds, fx, fx_waiting: None, trash, mixer, stream: None, running: false, decks: [None, None], device: String::new(), device_id: String::new() }
     }
 
     fn build(&mut self) -> Result<(), String> {
@@ -153,6 +155,9 @@ impl Engine {
     /// the sound card's thread let go of songs: freed here
     pub fn collect(&mut self) {
         while self.trash.pop().is_ok() {}
+        if let Some(p) = self.fx_waiting.take() {
+            self.set_fx(p);
+        }
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -204,6 +209,9 @@ impl Engine {
     pub fn seek(&mut self, deck: usize, ms: f64) {
         if let Some(d) = &self.decks[deck] {
             d.seek(ms);
+            // a song that ran to its end stopped its deck: going back into it plays again
+            // ("repeat one", dragging the time back after the last song)
+            self.send(Cmd::Play(deck, true));
         }
     }
 
@@ -217,7 +225,8 @@ impl Engine {
 
     /// the effects and the equalizer, whole
     pub fn set_fx(&mut self, p: super::dsp::Params) {
-        let _ = self.fx.push(p);
+        // while the sound card rests nobody takes them: the newest wait and go in later
+        self.fx_waiting = self.fx.push(p).err().map(|rtrb::PushError::Full(p)| p);
     }
 
     pub fn set_speed(&mut self, s: f32) {
@@ -244,4 +253,85 @@ fn note_latency(shared: &Shared, info: &cpal::OutputCallbackInfo) {
     let ts = info.timestamp();
     let d = ts.playback.duration_since(ts.callback);
     shared.latency_us.store(d.as_micros().min(u32::MAX as u128) as u32, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// half a second of a loud tone, 48 kHz mono 16 bit
+    fn tone(name: &str) -> std::path::PathBuf {
+        let n = 24_000u32;
+        let mut b = Vec::new();
+        b.extend(b"RIFF");
+        b.extend((36 + n * 2).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(48_000u32.to_le_bytes());
+        b.extend(96_000u32.to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend((n * 2).to_le_bytes());
+        for i in 0..n {
+            b.extend((((i as f32 * 0.1).sin() * 20_000.0) as i16).to_le_bytes());
+        }
+        let p = std::env::temp_dir().join(format!("evplayer-{name}-{}.wav", std::process::id()));
+        std::fs::write(&p, b).unwrap();
+        p
+    }
+
+    /// render (no sound card) until `done`, the loudest sample heard on the way
+    fn render_until(e: &Engine, done: impl Fn() -> bool) -> f32 {
+        let mut out = vec![0f32; 960];
+        let mut peak = 0f32;
+        let since = Instant::now();
+        while !done() && since.elapsed() < Duration::from_secs(5) {
+            e.mixer().lock().unwrap().render(&mut out, 2);
+            peak = out.iter().fold(peak, |m, s| m.max(s.abs()));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        peak
+    }
+
+    #[test]
+    fn a_song_that_ended_plays_again_when_sought() {
+        // "repeat one" is exactly this: at the end, back to 0
+        let file = tone("again");
+        let mut e = Engine::new();
+        e.set_volume(1.0);
+        e.set_paused(false);
+        let t = e.load(0, Spec::File(file.clone()), 0.0);
+        e.set_gain(0, 1.0);
+        e.play(0, true);
+        assert!(render_until(&e, || t.ended.load(Ordering::Relaxed)) > 0.3);
+        assert!(t.ended.load(Ordering::Relaxed), "it reached its end");
+        e.seek(0, 0.0);
+        let mut heard = 0f32;
+        for _ in 0..40 {
+            heard = heard.max(render_until(&e, || t.pos.load(Ordering::Relaxed) > 4000));
+            if heard > 0.3 {
+                break;
+            }
+        }
+        assert!(heard > 0.3, "the second time was silent");
+        drop(e);
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn settings_made_while_the_card_rests_are_not_lost() {
+        let mut e = Engine::new();
+        for i in 0..50 {
+            e.set_fx(super::super::dsp::Params { preamp_db: -(i as f32), ..Default::default() });
+        }
+        assert_eq!(e.fx_waiting.map(|p| p.preamp_db), Some(-49.0));
+        let mut out = vec![0f32; 960];
+        e.mixer().lock().unwrap().render(&mut out, 2);
+        e.collect();
+        assert!(e.fx_waiting.is_none(), "the newest went in as soon as there was room");
+    }
 }

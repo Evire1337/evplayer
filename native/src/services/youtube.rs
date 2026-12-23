@@ -24,9 +24,12 @@ fn client() -> Value {
     json!({ "clientName": "WEB_REMIX", "clientVersion": "1.20241023.01.00", "hl": hl, "gl": "US" })
 }
 
+/// Google answers so for a while when too much was asked from one address
+const LIMITED: &str = "YouTube временно ограничил запросы с вашего адреса, попробуйте позже";
+
 fn call(path: &str, mut body: Value) -> Result<Value, String> {
     body["context"] = json!({ "client": client() });
-    post_json(&format!("{ENDPOINT}/{path}?prettyPrint=false"), &[], &body).map_err(|e| e.replace("music.youtube.com ответил", "YouTube Music ответил"))
+    post_json(&format!("{ENDPOINT}/{path}?prettyPrint=false"), &[], &body).map_err(|e| if e.ends_with("ответил 403") || e.ends_with("ответил 429") { LIMITED.into() } else { e.replace("music.youtube.com ответил", "YouTube Music ответил") })
 }
 
 fn runs(v: Option<&Value>) -> Vec<&Value> {
@@ -542,6 +545,14 @@ pub fn best_format_of(r: &Value, order: &[u32]) -> Option<(u32, String, String, 
 
 static RESOLVED: Mutex<Option<HashMap<String, DirectStream>>> = Mutex::new(None);
 static LAST_GOOD: Mutex<usize> = Mutex::new(0);
+
+/// The remembered address of a video's sound did not play (it belongs to the connection it was
+/// given to: another VPN, another network): the next time a new one is asked for
+pub fn forget(video_id: &str) {
+    if let Some(m) = RESOLVED.lock().unwrap().as_mut() {
+        m.remove(video_id);
+    }
+}
 
 /// the audio of a YouTube video, straight from YouTube
 pub fn resolve_audio(video_id: &str) -> Result<DirectStream, String> {

@@ -19,6 +19,8 @@ pub struct Kv {
     wake: Condvar,
     /// a backup was put in place: nothing more is written until the program starts again
     frozen: AtomicBool,
+    /// one writer at a time: on quit the last write waits for the one going on
+    writing: Mutex<()>,
 }
 
 fn file_of(dir: &Path, key: &str) -> PathBuf {
@@ -42,7 +44,7 @@ impl Kv {
             }
         }
         let fresh = values.is_empty();
-        let me = Arc::new(Self { dir, values: Mutex::new(values), dirty: Mutex::new(BTreeSet::new()), wake: Condvar::new(), frozen: AtomicBool::new(false) });
+        let me = Arc::new(Self { dir, values: Mutex::new(values), dirty: Mutex::new(BTreeSet::new()), wake: Condvar::new(), frozen: AtomicBool::new(false), writing: Mutex::new(()) });
         if fresh {
             if let Some(seeded) = seed() {
                 for (k, v) in seeded {
@@ -120,15 +122,25 @@ impl Kv {
         if self.frozen.load(Ordering::Relaxed) {
             return;
         }
+        let _one = self.writing.lock().unwrap();
         let keys: Vec<String> = std::mem::take(&mut *self.dirty.lock().unwrap()).into_iter().collect();
         for key in keys {
             let Some(value) = self.get(&key) else { continue };
             let path = file_of(&self.dir, &key);
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, value.as_bytes()).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+            if let Err(e) = write_whole(&path, value.as_bytes()) {
+                // a full disk, a file held by an antivirus: it is written with the next change
+                eprintln!("[store] {key} was not saved: {e}");
+                self.dirty.lock().unwrap().insert(key);
+                std::thread::sleep(SAVE_AFTER);
             }
         }
+    }
+
+    /// a value that cannot be read is put aside (`<key>.json.bad`), not written over by the
+    /// empty one the program starts with instead
+    fn put_aside(&self, key: &str) {
+        let path = file_of(&self.dir, key);
+        let _ = std::fs::copy(&path, path.with_extension("json.bad"));
     }
 
     fn saver(self: Arc<Self>) {
@@ -146,12 +158,31 @@ impl Kv {
     }
 }
 
+/// the whole file or nothing: written beside it, down on the disk, then put in its place
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
 /// a zustand `persist` value: `{"state": …, "version": N}`
 pub fn read_state<T: serde::de::DeserializeOwned>(kv: &Kv, key: &str) -> Option<T> {
     let text = kv.get(key)?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let state = v.get("state").cloned().unwrap_or(v);
-    serde_json::from_value(state).map_err(|e| eprintln!("[store] {key}: {e}")).ok()
+    let read = serde_json::from_str::<serde_json::Value>(&text).and_then(|v| serde_json::from_value(v.get("state").cloned().unwrap_or(v)));
+    read.map_err(|e| {
+        eprintln!("[store] {key}: {e}");
+        kv.put_aside(key);
+    })
+    .ok()
+}
+
+/// is this field of a `persist` value written there at all (whatever it holds)
+pub fn has_field(kv: &Kv, key: &str, field: &str) -> bool {
+    kv.get(key).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).is_some_and(|v| v.get("state").unwrap_or(&v).get(field).is_some())
 }
 
 pub fn write_state<T: serde::Serialize>(kv: &Kv, key: &str, state: &T, version: u32) {
@@ -175,6 +206,20 @@ pub fn write_plain<T: serde::Serialize>(kv: &Kv, key: &str, value: &T) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_value_is_put_aside_before_anything_writes_over_it() {
+        let dir = std::env::temp_dir().join(format!("evplayer-kv-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("evplayer.library.v1.json"), "{\"state\":{\"likes\":7}}").unwrap();
+        let kv = Kv::open(dir.clone(), || None);
+        assert!(read_state::<crate::store::state::Library>(&kv, "evplayer.library.v1").is_none());
+        kv.set("evplayer.library.v1", "{}".into());
+        kv.flush();
+        assert_eq!(std::fs::read_to_string(dir.join("evplayer.library.v1.json.bad")).unwrap(), "{\"state\":{\"likes\":7}}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn keeps_values_between_runs_and_seeds_an_empty_store() {

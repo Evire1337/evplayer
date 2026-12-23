@@ -183,6 +183,15 @@ impl Chain {
     fn glide_bands(&mut self) {
         let rate = self.rate as f64;
         for (b, want) in self.bands.iter_mut().zip(self.params.bands.iter()) {
+            // the sound card's rate changed: the band starts at its setting (nothing to glide
+            // from; a step from NaN stays NaN, which left the equalizer without effect on
+            // every card that does not run at 48 kHz)
+            if b.now.gain.is_nan() {
+                b.now = *want;
+                b.z = Default::default();
+                b.c = coefficients(b.now.kind, b.now.frequency as f64, b.now.gain as f64, b.now.q as f64, rate);
+                continue;
+            }
             if b.now == *want {
                 continue;
             }
@@ -280,6 +289,23 @@ impl Chain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_equalizer_works_on_a_card_of_another_rate() {
+        // 44.1 kHz headphones: a 1 kHz tone with +12 dB at 1 kHz gets about four times louder
+        let mut c = Chain::new(48_000);
+        c.params.bands[0] = BandParams { kind: BandType::Peaking, frequency: 1000.0, gain: 12.0, q: 1.0 };
+        let mut peak = 0f32;
+        for block in 0..60 {
+            let mut buf: Vec<f32> = (0..441).flat_map(|i| {
+                let s = (2.0 * std::f32::consts::PI * 1000.0 * (block * 441 + i) as f32 / 44_100.0).sin() * 0.05;
+                [s, s]
+            }).collect();
+            c.process(&mut buf, 44_100);
+            peak = buf.iter().fold(0f32, |m, s| m.max(s.abs()));
+        }
+        assert!((peak - 0.199).abs() < 0.01, "{peak}");
+    }
 
     fn tone(freq: f32, rate: u32, frames: usize, amp: f32) -> Vec<f32> {
         (0..frames).flat_map(|i| {
