@@ -4,6 +4,9 @@
 //! Nothing runs while nothing happens. The loop sleeps until an input, a wake from another
 //! thread (events.rs) or the moment egui asked to be drawn again; a frame whose picture did
 //! not change is not drawn; a hidden or minimized window is not laid out or drawn at all.
+//! Presses, keys and the wheel are answered at once; the mouse merely moving, and anything that
+//! animates, is drawn no more often than the monitor shows pictures (a gaming mouse reports a
+//! thousand places a second, and each would lay the whole window out).
 //!
 //! The video card is used only while the window is seen: the Direct3D device is made when the
 //! window is shown and let go a few seconds after it is hidden (with the pictures and pages),
@@ -64,6 +67,31 @@ struct Shell {
     mini: super::mini::Mini,
     /// when the live background draws its next frame (between the interface's own frames)
     anim_at: Option<Instant>,
+    /// the window has the keyboard
+    focused: bool,
+    /// when the last frame was begun, and how long the monitor shows one
+    painted_at: Option<Instant>,
+    frame_time: Duration,
+}
+
+/// how long one picture of a monitor lasts, by its refresh rate in thousandths of a hertz:
+/// within 60 and 144 a second (a 240 Hz monitor would make moving the mouse four times dearer
+/// for nothing one can see; a rate that is not known counts as 60)
+fn frame_time(millihertz: Option<u32>) -> Duration {
+    let hz = millihertz.map(|m| m as f64 / 1000.0).unwrap_or(60.0).clamp(60.0, 144.0);
+    Duration::from_secs_f64(1.0 / hz)
+}
+
+/// when a frame that is not urgent may be begun: now, or once the last one had its time on the
+/// monitor
+fn paced(now: Instant, painted_at: Option<Instant>, frame_time: Duration) -> Instant {
+    painted_at.map(|t| t + frame_time).filter(|t| *t > now).unwrap_or(now)
+}
+
+/// The live background stands still when nobody looks at it: nothing plays and another program
+/// has the keyboard. While a song plays it moves, and a new cover always fades in to the end.
+fn backdrop_rests(focused: bool, playing: bool, fading: bool) -> bool {
+    !focused && !playing && !fading
 }
 
 /// after this long out of sight the window lets go of the video card and its pages
@@ -155,6 +183,7 @@ impl Shell {
         if (sz.width as f64) < 400.0 * window.scale_factor() || (sz.height as f64) < 300.0 * window.scale_factor() {
             return;
         }
+        self.painted_at = Some(Instant::now());
         let input = state.take_egui_input(&window);
         egui_winit::update_viewport_info(&mut self.info, &self.ctx, &window, false);
         let app = &mut self.app;
@@ -168,7 +197,8 @@ impl Shell {
         if let Some(root) = &root {
             let mut actions = Vec::new();
             egui_winit::process_viewport_commands(&self.ctx, &mut self.info, root.commands.iter().cloned(), &window, &mut actions);
-            self.next_frame = if root.repaint_delay == Duration::MAX { None } else { Some(Instant::now() + root.repaint_delay) };
+            // "again at once" is an animation: at the monitor's own pace
+            self.next_frame = if root.repaint_delay == Duration::MAX { None } else { Some(paced(Instant::now() + root.repaint_delay, self.painted_at, self.frame_time)) };
         }
         if std::env::var_os("EVPLAYER_TRACE").is_some() {
             eprintln!("[frame] delay={:?} causes={:?}", root.as_ref().map(|r| r.repaint_delay), self.ctx.repaint_causes());
@@ -230,7 +260,7 @@ impl Shell {
     /// the live background's next frame, if it moves now (or a new cover fades in)
     fn plan_animation(&mut self) {
         self.anim_at = match self.painter.as_ref() {
-            Some(Painter::Gpu(g)) if g.backdrop_used() => super::backdrop::next_frame(g.backdrop_fading()).map(|d| Instant::now() + d),
+            Some(Painter::Gpu(g)) if g.backdrop_used() && !backdrop_rests(self.focused, super::backdrop::mode().0, g.backdrop_fading()) => super::backdrop::next_frame(g.backdrop_fading()).map(|d| Instant::now() + d),
             _ => None,
         };
     }
@@ -258,6 +288,26 @@ impl Shell {
         if let Some(w) = &self.window {
             w.request_redraw();
         }
+    }
+
+    /// a frame that is not urgent (the mouse moved, something animates, a cover arrived): as
+    /// soon as the monitor can show another one. What is to be drawn waits in the state: the
+    /// last place of the mouse is never lost.
+    fn draw_soon(&mut self) {
+        let now = Instant::now();
+        let at = paced(now, self.painted_at, self.frame_time);
+        if at <= now {
+            if let Some(w) = &self.window {
+                w.request_redraw();
+            }
+        } else if self.next_frame.is_none_or(|t| at < t) {
+            self.next_frame = Some(at);
+        }
+    }
+
+    /// the refresh rate of the monitor the window is on
+    fn look_at_monitor(&mut self) {
+        self.frame_time = frame_time(self.window.as_ref().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()));
     }
 
     fn schedule(&mut self, el: &ActiveEventLoop) {
@@ -290,6 +340,7 @@ impl Shell {
             self.dirty = true;
             w.request_redraw();
         }
+        self.look_at_monitor();
         self.app.window_shown(true);
     }
 
@@ -298,7 +349,8 @@ impl Shell {
         if self.app.wants_hide() {
             self.hide();
         }
-        if self.app.wants_show() {
+        // asked for by a key pressed in the window itself (Ctrl+F): it is here already
+        if self.app.wants_show() && !(self.focused && self.visible()) {
             self.show();
         }
     }
@@ -341,6 +393,7 @@ impl ApplicationHandler<Event> for Shell {
         self.app.attach_window(&window);
         let start_hidden = self.app.starts_hidden();
         self.window = Some(window.clone());
+        self.look_at_monitor();
         self.dirty = true;
         if !start_hidden {
             // drawn first, then shown: no white or empty frame flashes up
@@ -368,8 +421,17 @@ impl ApplicationHandler<Event> for Shell {
         if let (Some(state), false) = (self.state.as_mut(), matches!(event, WindowEvent::RedrawRequested)) {
             let res = state.on_window_event(&window, &event);
             if res.repaint {
-                window.request_redraw();
+                if matches!(event, WindowEvent::CursorMoved { .. }) {
+                    self.draw_soon();
+                } else {
+                    window.request_redraw();
+                }
             }
+        }
+        if let WindowEvent::Focused(on) = event {
+            self.focused = on;
+            // the background starts again, or stands still (see backdrop_rests)
+            self.plan_animation();
         }
         match event {
             WindowEvent::CloseRequested => {
@@ -393,6 +455,8 @@ impl ApplicationHandler<Event> for Shell {
                 window.request_redraw();
             }
             WindowEvent::Occluded(false) | WindowEvent::Focused(true) | WindowEvent::ScaleFactorChanged { .. } => {
+                // it may have been moved to another monitor
+                self.look_at_monitor();
                 self.dirty = true;
                 window.request_redraw();
             }
@@ -420,6 +484,9 @@ impl ApplicationHandler<Event> for Shell {
                 self.mini.hide_for_restore();
             }
         }
+        // "Сворачивать в трей": hidden now, not at the next event, which may be the window
+        // being brought back
+        self.after_app();
         self.schedule(el);
     }
 
@@ -428,9 +495,7 @@ impl ApplicationHandler<Event> for Shell {
             Event::Repaint(delay) => {
                 let at = Instant::now() + delay;
                 if delay.is_zero() {
-                    if let Some(w) = &self.window {
-                        w.request_redraw();
-                    }
+                    self.draw_soon();
                     // a song, a pause, a like: the mini player looks again
                     self.mini.changed(&self.app);
                 } else if self.next_frame.is_none_or(|t| at < t) {
@@ -502,7 +567,7 @@ pub fn run(app: App, ctx: egui::Context, event_loop: EventLoop<Event>) {
     events::install(event_loop.create_proxy());
     // egui asks for frames from any thread (an animation, a picture that arrived)
     ctx.set_request_repaint_callback(|info| events::send(Event::Repaint(info.delay)));
-    let mut shell = Shell { app, ctx, window: None, state: None, painter: None, info: Default::default(), next_frame: None, last_print: 0, dirty: true, hidden_since: None, asleep: false, minimized: false, placement: None, mini: super::mini::Mini::new(), anim_at: None };
+    let mut shell = Shell { app, ctx, window: None, state: None, painter: None, info: Default::default(), next_frame: None, last_print: 0, dirty: true, hidden_since: None, asleep: false, minimized: false, placement: None, mini: super::mini::Mini::new(), anim_at: None, focused: false, painted_at: None, frame_time: frame_time(None) };
     if let Err(e) = event_loop.run_app(&mut shell) {
         eprintln!("[window] {e}");
     }
@@ -585,4 +650,38 @@ fn restore(window: &Window, saved: Option<Placement>) {
     }
     let _ = saved;
     window.set_minimized(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_lasts_as_the_monitor_shows_it() {
+        let hz = |m| (1.0 / frame_time(m).as_secs_f64()).round() as u32;
+        assert_eq!(hz(Some(120_000)), 120);
+        assert_eq!(hz(Some(59_940)), 60);
+        assert_eq!(hz(Some(360_000)), 144);
+        assert_eq!(hz(Some(30_000)), 60);
+        assert_eq!(hz(None), 60);
+    }
+
+    #[test]
+    fn a_frame_waits_only_for_the_one_before_it() {
+        let now = Instant::now();
+        let long = Duration::from_millis(16);
+        // nothing drawn lately: at once
+        assert_eq!(paced(now, None, long), now);
+        assert_eq!(paced(now, now.checked_sub(Duration::from_secs(1)), long), now);
+        // drawn just now: when that one had its time
+        assert_eq!(paced(now, Some(now), long), now + long);
+    }
+
+    #[test]
+    fn the_background_rests_unseen_and_unheard() {
+        assert!(backdrop_rests(false, false, false));
+        assert!(!backdrop_rests(false, true, false));
+        assert!(!backdrop_rests(true, false, false));
+        assert!(!backdrop_rests(false, false, true));
+    }
 }
