@@ -1,0 +1,41 @@
+name: Native Windows build
+description: >
+  The native player (native/) for Windows: the program file by itself and the installer. The
+  installer is the one Tauri makes for its own builds, with the native program inside, so it
+  goes over an installed 0.7.6 in the same folder, with the same shortcuts and uninstaller,
+  and the updater of 0.7.6 can run it. With TAURI_SIGNING_PRIVATE_KEY set, both files are
+  signed for the updaters.
+outputs:
+  exe:
+    description: the program file, named for the release
+    value: ${{ steps.build.outputs.exe }}
+  installer:
+    description: the installer
+    value: ${{ steps.build.outputs.installer }}
+runs:
+  using: composite
+  steps:
+    - name: Build the player and its installer
+      id: build
+      shell: bash
+      run: |
+        set -euo pipefail
+        VERSION=$(node -p "require('./package.json').version")
+        # no Visual C++ runtime needed on the computer it runs on
+        (cd native && RUSTFLAGS="-C target-feature=+crt-static" CARGO_TARGET_DIR=../native-target cargo build --release --locked)
+        mkdir -p src-tauri/target/release out
+        cp native-target/release/evplayer-native.exe src-tauri/target/release/EvPlayer.exe
+        CONFIG="--config src-tauri/native-windows.conf.json"
+        [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ] || CONFIG="$CONFIG --config src-tauri/test-build.conf.json"
+        pnpm tauri bundle --ci --bundles nsis $CONFIG
+        EXE="out/EvPlayer-$VERSION-native-x64.exe"
+        # the same bytes the installer carries
+        cp src-tauri/target/release/EvPlayer.exe "$EXE"
+        cp src-tauri/target/release/bundle/nsis/EvPlayer_"$VERSION"_x64-setup.exe* out/
+        if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+          pnpm tauri signer sign "$EXE"
+          test -s "$EXE.sig" && test -s "out/EvPlayer_${VERSION}_x64-setup.exe.sig"
+        fi
+        ls -la out
+        echo "exe=$EXE" >> "$GITHUB_OUTPUT"
+        echo "installer=out/EvPlayer_${VERSION}_x64-setup.exe" >> "$GITHUB_OUTPUT"

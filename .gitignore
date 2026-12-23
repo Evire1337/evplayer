@@ -5,3 +5,5 @@ dist/
 src-tauri/target/
 src-tauri/gen/schemas/
 native/target/
+/native-target/
+/out/

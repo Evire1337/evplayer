@@ -1,0 +1,4 @@
+{
+  "build": { "beforeBuildCommand": "", "beforeBundleCommand": "" },
+  "bundle": { "windows": { "webviewInstallMode": { "type": "skip" } } }
+}
