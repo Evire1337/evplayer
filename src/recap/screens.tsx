@@ -234,7 +234,7 @@ function TopArtists({ r }: ScreenProps) {
               <Portrait src={artist.cover} />
               <span className="recap-row-text">
                 <b data-no-translate>{artist.name}</b>
-                <span className="recap-track"><i style={{ "--share": Math.min(1, artist.ms / Math.max(1, top[0].ms)) } as CSSProperties} /></span>
+                <span className="recap-track"><i style={{ "--share": artist.ms / Math.max(1, ...top.map((a) => a.ms)) } as CSSProperties} /></span>
               </span>
               <span className="recap-row-value">{formatListenTime(artist.ms)}</span>
             </li>
