@@ -433,7 +433,12 @@ fn draw_slide(pen: &mut Pen, r: Rect, d: &Recap, slide: Slide) {
             let min = (s.ms / 60_000.0).round() as u64;
             let mut line = format!("{} {}", grouped(min), minutes_word(min));
             if let Some(f) = s.first {
+                use chrono::Datelike;
                 line = format!("{line} · {} {}", tr("впервые —", "first on"), day(f));
+                // heard long before this year
+                if f.year() != d.year {
+                    line = format!("{line} {}", f.year());
+                }
             }
             pen.text(6.0, pos2(x, c.bottom() + 4.0 * u), Align2::LEFT_TOP, &line, theme::body(20.0 * u), soft(), w);
         }

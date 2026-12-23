@@ -114,7 +114,7 @@ fn main() {
     state::init(dir.clone());
     stage("saved data read");
     let ctx = egui::Context::default();
-    let app = app::App::new(&ctx, dir, started);
+    let mut app = app::App::new(&ctx, dir, started);
     stage("app built");
     // "Слушать вместе": nothing of it runs until a session is opened
     jam::engine::init(app.player.clone());
@@ -123,6 +123,12 @@ fn main() {
             eprintln!("[snapshot] {e}");
         }
         return;
+    }
+    // a second copy for development can open at a page, to measure that page
+    if std::env::var_os("EVPLAYER_DEV_COPY").is_some() {
+        if let Some(page) = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)) {
+            app.open_page_by_name(page);
+        }
     }
     ui::window::run(app, ctx, event_loop);
 }

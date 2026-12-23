@@ -87,6 +87,7 @@ EvPlayer — бесплатный музыкальный плеер. Ищет с
 - Свои файлы: папки отслеживаются, теги и обложки правятся
 - Импорт: Spotify, Яндекс Музыка, YouTube, SoundCloud, Deezer, ВКонтакте, архив Spotify
 - Обмен плейлистами одной строкой-кодом, резервная копия
+- «Итоги года»: ваш год в цифрах, песня и исполнитель года, картинка для друзей и плейлист из любимого
 
 **📊 Статистика**
 - Топ-10 треков и исполнителей за неделю, месяц и всё время, график по каждому треку
@@ -194,7 +195,7 @@ This branch is the **native Windows build**: the whole player in **Rust**, no we
 - **Search** SoundCloud and YouTube Music: songs, artists, albums, playlists
 - **Right copy, right version**: when a song does not play, the same recording from the other service — never a remix, a sped-up upload or someone else's cover; version labels ("remix", "speed up", "slowed") next to titles; uncensored versions instead of bleeped ones
 - **Sound**: Opus ~160 kbit/s from YouTube, AAC 160 kbit/s from SoundCloud, a resampler flat to 20 kHz, gapless playback and crossfade, 6- and 10-band parametric EQ, loudness levelling, speed, pitch and reverb
-- **Synced lyrics**, smart playlists, listening statistics, a mini player above all windows, media keys, Discord status, "Listen together" sessions
+- **Synced lyrics**, smart playlists, listening statistics with a year in review, a mini player above all windows, media keys, Discord status, "Listen together" sessions
 - **Import** from Spotify (links, account or data archive), Yandex Music, Deezer, YouTube, SoundCloud and VK
 
 Download the installers from the [latest release](https://github.com/Evire1337/evplayer/releases/latest) (currently the Tauri build for Windows, Linux and Android), or build the native one with `cargo build --release` in `native/`. If you like it, a ⭐ helps others find it.
