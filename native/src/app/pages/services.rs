@@ -650,7 +650,7 @@ impl App {
     }
 
     fn other_card(&mut self, ui: &mut Ui) {
-        let files = self.library.list().len();
+        let files = self.files_count();
         svc_card(ui, |ui| {
             let line = if files > 0 { format!("{} {}", crate::i18n::tracks(files), crate::i18n::t("с компьютера")) } else { crate::i18n::t("MP3, FLAC, M4A, OGG, WAV — с папками, которые обновляются сами") };
             let mut open = false;

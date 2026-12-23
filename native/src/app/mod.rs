@@ -6,12 +6,14 @@
 //! plays on.
 
 pub mod actions;
+pub mod cache;
 pub mod keys;
 mod pages;
 pub use pages::now::sung_line;
 pub mod task;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,7 +43,7 @@ pub fn renderer_name() -> &'static str {
 /// the position moves on screen this often while a song plays
 const TICK_PLAYING: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Home,
     Now,
@@ -179,8 +181,9 @@ pub struct App {
     quitting: bool,
     started: Instant,
     pub first_frame: Option<Duration>,
-    /// the last view of the player, taken once per frame
-    pub view: View,
+    /// the last view of the player, taken once per frame (shared: it holds the whole queue)
+    pub view: Rc<View>,
+    pub shared: cache::Shared,
     pub tray: bool,
     /// "Позже" on the new version's toast
     pub update_dismissed: bool,
@@ -220,6 +223,7 @@ impl App {
         let offline = crate::offline::Offline::new(&data_dir);
         let resolver = crate::player::resolve::Resolver::new(library.clone(), offline.clone());
         let player = Player::new(resolver.clone(), || {
+            cache::player_changed();
             crate::events::repaint();
             crate::presence::changed();
         });
@@ -235,7 +239,7 @@ impl App {
         let keys = keys::Keys::new();
         // as the Tauri build: the watched folders catch up with what changed while it was
         // closed, then follow changes (one thread asleep on a channel; nothing for a picture)
-        let watcher = (!std::env::args().any(|a| a == "--snapshot")).then(|| crate::library::Watcher::start(library.clone(), crate::events::repaint));
+        let watcher = (!std::env::args().any(|a| a == "--snapshot")).then(|| crate::library::Watcher::start(library.clone(), cache::files_changed));
         Self {
             data_dir,
             player,
@@ -257,7 +261,8 @@ impl App {
             quitting: false,
             started,
             first_frame: None,
-            view: View::default(),
+            view: Default::default(),
+            shared: Default::default(),
             tray: false,
             update_dismissed: false,
             logo: None,
@@ -312,7 +317,9 @@ impl App {
     pub fn sleep(&mut self) {
         self.asleep = true;
         self.images.release_all();
-        self.pages = Pages::default();
+        self.pages = std::mem::take(&mut self.pages).asleep();
+        self.sleep_shared();
+        keys::RECORDING.store(false, std::sync::atomic::Ordering::Relaxed);
         self.logo = None;
         self.menu = None;
     }
@@ -326,6 +333,8 @@ impl App {
         if shown {
             self.hidden_since = None;
             self.asleep = false;
+            // "Сворачивать в трей" asked while it was going down: it is up again
+            self.want_hide = false;
         } else if self.hidden_since.is_none() {
             self.hidden_since = Some(Instant::now());
         }
@@ -387,7 +396,7 @@ impl App {
             } else if skipped > 0 || folders.is_empty() {
                 toast_later(crate::i18n::t("В выбранном нет аудиофайлов"));
             }
-            crate::events::repaint();
+            cache::files_changed();
         });
     }
 
@@ -397,6 +406,7 @@ impl App {
         if let Some(w) = &self.watcher {
             w.unwatch(folder);
         }
+        cache::files_changed();
     }
 
     pub fn action(&mut self, a: Action) {
@@ -562,15 +572,24 @@ impl App {
             if self.back.len() > 50 {
                 self.back.remove(0);
             }
+            self.page_changed();
         }
         self.menu = None;
     }
 
     pub fn go_back(&mut self) {
-        match self.back.pop() {
-            Some(p) => self.page = p,
-            None => self.page = Page::Home,
-        }
+        self.page = self.back.pop().unwrap_or(Page::Home);
+        self.menu = None;
+        self.page_changed();
+    }
+
+    /// Another page is open now. What was typed into the last one's filter, its open menus and
+    /// a drag go with it (they are not this page's), a shortcut waiting for its key gives up
+    /// (else the window's keys stay dead), and what could not be loaded is tried again.
+    fn page_changed(&mut self) {
+        self.pages.left();
+        keys::RECORDING.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.pages.opened(&self.page);
     }
 
     /// read a link, a code or a list of songs into a playlist (or the likes)
@@ -593,8 +612,8 @@ impl App {
             imp.finished_at = Some(Instant::now());
             if p.ok {
                 match p.opened.as_deref() {
-                    Some("library") => self.page = Page::Library,
-                    Some(id) => self.page = Page::Playlist(id.to_string()),
+                    Some("library") => self.go(Page::Library),
+                    Some(id) => self.go(Page::Playlist(id.to_string())),
                     None => {}
                 }
             }
@@ -604,8 +623,8 @@ impl App {
             self.importing = None;
             return;
         }
-        if imp.finished_at.is_some() {
-            ui.ctx().request_repaint_after(Duration::from_secs(6));
+        if let Some(t) = imp.finished_at {
+            ui.ctx().request_repaint_after(Duration::from_millis(6050).saturating_sub(t.elapsed()));
         }
         let text = if p.text.is_empty() { crate::i18n::t("Читаю…") } else { p.text.clone() };
         let w = 420.0f32.min(screen.width() - 140.0);
@@ -658,7 +677,7 @@ impl App {
 
     /// the songs saved for offline that the app knows the names of (likes, playlists, history)
     pub fn saved_tracks(&self) -> Vec<Track> {
-        let saved: std::collections::HashSet<String> = self.downloads.saved().into_iter().map(|e| e.id).collect();
+        let saved = self.saved_now();
         let lib = state::get().library.read().unwrap();
         let hist = state::get().history.lock().unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -666,18 +685,14 @@ impl App {
             .chain(lib.playlists.iter().flat_map(|p| p.items.iter().map(|i| &i.track)))
             .chain(hist.entries.iter().map(|e| &e.track))
             .chain(self.view.queue.iter())
-            .filter(|t| saved.contains(&t.id) && seen.insert(t.id.clone()))
+            .filter(|t| saved.ids.contains(&t.id) && seen.insert(t.id.clone()))
             .cloned()
             .collect()
     }
 
     pub fn toast(&mut self, text: &str) {
         self.toasts.push(Toast { text: crate::i18n::t(text), until: Instant::now() + Duration::from_millis(3200) });
-        crate::events::send(crate::events::Event::Repaint(Duration::from_millis(3300)));
-    }
-
-    pub fn is_liked(&self, id: &str) -> bool {
-        state::get().library.read().unwrap().is_liked(id)
+        crate::events::repaint();
     }
 
     /// the heart: as in the Tauri build, the heart itself shows the change (no toast)
@@ -698,7 +713,10 @@ impl App {
         }
         let ctx = ui.ctx().clone();
         self.images.begin_frame(&ctx);
-        self.view = self.player.view();
+        self.refresh_view();
+        self.refresh_shared();
+        // the current song's row shows pause over its cover while it plays
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("evplayer-playing"), self.view.status == Status::Playing));
         if !self.dropped.is_empty() {
             let paths = std::mem::take(&mut self.dropped);
             self.add_local(paths);
@@ -1098,6 +1116,10 @@ impl App {
         self.update_toast(ui, screen);
         let now = Instant::now();
         self.toasts.retain(|t| t.until > now);
+        // each goes at its time also when nothing plays and nothing else draws the window
+        if let Some(first) = self.toasts.iter().map(|t| t.until).min() {
+            ui.ctx().request_repaint_after(first.saturating_duration_since(now) + Duration::from_millis(10));
+        }
         let mut y = screen.bottom() - 120.0;
         for t in self.toasts.iter().rev().take(3) {
             let g = ui.painter().layout_no_wrap(t.text.clone(), theme::medium(13.0), INK);

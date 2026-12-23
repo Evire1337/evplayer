@@ -3,15 +3,15 @@
 
 use egui::{pos2, vec2, Rect, Ui};
 
+use crate::app::cache::{Memo, SmartList, Stamp};
 use crate::app::{App, Dialog, Page};
 use crate::model::Track;
 use crate::state;
 use crate::store::state::PlaySource;
-use crate::ui::images::artwork_of;
 use crate::ui::theme::{self, ic, INK};
 use crate::ui::widgets;
 
-use super::covers;
+use super::covers::{self, Kept, ListCard};
 
 /// When a song was added, as the page's formatAddedAt (Intl.RelativeTimeFormat, short):
 /// "сейчас", "5 мин. назад", "3 ч назад", "вчера", "3 дн. назад", "3 нед. назад", then the date
@@ -109,31 +109,96 @@ fn press_sort(key: SortKey) {
     set_track_sort(key, if cur == key { !asc } else { key.first_asc() });
 }
 
-/// rows in the chosen order; ties keep their own order
-pub fn sort_rows<T: Clone>(rows: &[(Track, String, T)], key: SortKey, asc: bool) -> Vec<(Track, String, T)> {
-    if key == SortKey::Custom {
-        let mut v = rows.to_vec();
-        if !asc {
-            v.reverse();
-        }
-        return v;
-    }
-    let plays = |t: &Track| crate::stats::plays_of(&t.id) as f64;
-    let lower = |s: &str| s.to_lowercase();
-    let mut v: Vec<(usize, &(Track, String, T))> = rows.iter().enumerate().collect();
-    v.sort_by(|(ia, a), (ib, b)| {
-        let c = match key {
-            SortKey::Added => a.1.cmp(&b.1),
-            SortKey::Title => lower(&a.0.title).cmp(&lower(&b.0.title)),
-            SortKey::Artist => lower(a.0.artists.first().map(|x| x.name.as_str()).unwrap_or("")).cmp(&lower(b.0.artists.first().map(|x| x.name.as_str()).unwrap_or(""))),
-            SortKey::Duration => a.0.duration_ms.partial_cmp(&b.0.duration_ms).unwrap_or(std::cmp::Ordering::Equal),
-            SortKey::Plays => plays(&a.0).partial_cmp(&plays(&b.0)).unwrap_or(std::cmp::Ordering::Equal),
-            SortKey::Custom => std::cmp::Ordering::Equal,
-        };
-        let c = if asc { c } else { c.reverse() };
-        c.then(ia.cmp(ib))
+/// the places of rows with these keys in order, up or down; ties keep their own order
+fn order_by<K: PartialOrd>(keys: &[K], asc: bool) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..keys.len()).collect();
+    v.sort_by(|&a, &b| {
+        let (a, b) = if asc { (a, b) } else { (b, a) };
+        keys[a].partial_cmp(&keys[b]).unwrap_or(std::cmp::Ordering::Equal)
     });
-    v.into_iter().map(|(_, r)| r.clone()).collect()
+    v
+}
+
+/// The rows a list shows, as places in it: those the filter leaves (all, when it is empty), in
+/// the chosen order. The keys are made once, not at every comparison.
+fn arrange(tracks: &[Track], rows: &[Row], filter: &str, key: SortKey, asc: bool) -> Vec<usize> {
+    use crate::player::matching::simplify;
+    let kept: Vec<usize> = (0..tracks.len()).filter(|&i| filter.is_empty() || simplify(&format!("{} {}", tracks[i].title, tracks[i].artist_line())).contains(filter)).collect();
+    let each = || kept.iter().map(|&i| &tracks[i]);
+    let order = match key {
+        SortKey::Custom if asc => return kept,
+        SortKey::Custom => return kept.into_iter().rev().collect(),
+        SortKey::Added => order_by(&kept.iter().map(|&i| rows[i].added.as_str()).collect::<Vec<_>>(), asc),
+        SortKey::Title => order_by(&each().map(|t| t.title.to_lowercase()).collect::<Vec<_>>(), asc),
+        SortKey::Artist => order_by(&each().map(|t| t.artists.first().map(|a| a.name.to_lowercase()).unwrap_or_default()).collect::<Vec<_>>(), asc),
+        SortKey::Duration => order_by(&each().map(|t| t.duration_ms).collect::<Vec<_>>(), asc),
+        SortKey::Plays => order_by(&each().map(|t| crate::stats::plays_of(&t.id)).collect::<Vec<_>>(), asc),
+    };
+    order.into_iter().map(|i| kept[i]).collect()
+}
+
+/// what the library's pages keep while they are open
+#[derive(Default)]
+pub struct Lists {
+    cards: Memo<Stamp, Vec<ListCard>>,
+    list: Memo<(Stamp, String, usize), Option<List>>,
+    shown: Memo<(Stamp, String, usize, String, SortKey, bool), Shown>,
+}
+
+/// a song's place in a list of yours
+struct Row {
+    /// when it was added; empty for lists that do not know
+    added: String,
+    /// its item's id in the playlist
+    item: String,
+}
+
+/// a list of yours, as its page shows it
+struct List {
+    title: String,
+    eyebrow: &'static str,
+    description: Option<String>,
+    cover: Kept,
+    tracks: Vec<Track>,
+    /// for each of `tracks`
+    rows: Vec<Row>,
+    dated: bool,
+    /// a playlist's own things: when it was made, its picture
+    created: Option<String>,
+    icon: Option<String>,
+    /// how many of its songs can be kept offline, and are
+    offline: (usize, usize),
+}
+
+/// the rows on screen: their places in the list, and the songs when they are not simply all
+/// of them in their own order
+struct Shown {
+    at: Vec<usize>,
+    tracks: Option<Vec<Track>>,
+}
+
+/// every card of the library: "Понравившиеся", "Мои файлы", the smart lists that have songs
+/// and your playlists
+fn library_cards(files: usize, smart: &[SmartList]) -> Vec<ListCard> {
+    let t = crate::i18n::t;
+    let lib = state::get().library.read().unwrap();
+    let mut cards = vec![
+        ListCard { cover: Kept::Liked, title: t("Понравившиеся"), sub: crate::i18n::tracks(lib.likes.len()), page: Page::Playlist("likes".into()) },
+        ListCard { cover: Kept::Files, title: t("Мои файлы"), sub: if files > 0 { crate::i18n::tracks(files) } else { t("MP3, FLAC и другие с компьютера") }, page: Page::Files },
+    ];
+    cards.extend(smart.iter().filter(|l| !l.tracks.is_empty()).map(|l| ListCard {
+        cover: Kept::Smart { hue: l.hue, arts: covers::arts_of(&l.tracks) },
+        title: t(l.title),
+        sub: format!("{} · {}", t("Умный"), crate::i18n::tracks(l.tracks.len())),
+        page: Page::Playlist(format!("smart:{}", l.kind)),
+    }));
+    cards.extend(lib.playlists.iter().map(|p| ListCard {
+        cover: covers::of_playlist(p),
+        title: p.title.clone(),
+        sub: format!("{} · {} {}", crate::i18n::tracks(p.items.len()), t("создан"), date(&p.created_at)),
+        page: Page::Playlist(p.id.clone()),
+    }));
+    cards
 }
 
 impl App {
@@ -167,22 +232,10 @@ impl App {
             });
         });
         ui.add_space(14.0);
-        let lib = state::get().library.read().unwrap().clone();
-        let files = self.library.list().len();
-        let liked: Vec<Track> = lib.likes.iter().map(|l| l.track.clone()).collect();
-        let smart: Vec<(&str, &str, f32, Vec<Track>)> = crate::stats::SMART.iter().map(|(k, title, _, hue)| (*k, *title, *hue, crate::stats::smart(k, &liked, 100))).filter(|s| !s.3.is_empty()).collect();
-        let playlist_tracks: Vec<Vec<Track>> = lib.playlists.iter().map(|p| p.items.iter().take(40).map(|i| i.track.clone()).collect()).collect();
-        // every card: its picture, name, line and where it leads
-        let mut cards: Vec<(covers::Cover, String, String, Page)> = vec![
-            (covers::Cover::Liked, crate::i18n::t("Понравившиеся"), crate::i18n::tracks(lib.likes.len()), Page::Playlist("likes".into())),
-            (covers::Cover::Files, crate::i18n::t("Мои файлы"), if files > 0 { crate::i18n::tracks(files) } else { crate::i18n::t("MP3, FLAC и другие с компьютера") }, Page::Files),
-        ];
-        for (kind, title, hue, tracks) in &smart {
-            cards.push((covers::Cover::Smart { hue: *hue, tracks }, crate::i18n::t(title), format!("{} · {}", crate::i18n::t("Умный"), crate::i18n::tracks(tracks.len())), Page::Playlist(format!("smart:{kind}"))));
-        }
-        for (p, tracks) in lib.playlists.iter().zip(&playlist_tracks) {
-            cards.push((covers::Cover::Playlist { icon: p.icon.as_deref(), tracks }, p.title.clone(), format!("{} · {} {}", crate::i18n::tracks(p.items.len()), crate::i18n::t("создан"), date(&p.created_at)), Page::Playlist(p.id.clone())));
-        }
+        let files = self.files_count();
+        let smart = self.smart_lists();
+        let cards = self.pages.lists.cards.get(self.shared.stamp, || library_cards(files, &smart));
+        let no_playlists = state::get().library.read().unwrap().playlists.is_empty();
         let mut go = None;
         egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, false]).show(ui, |ui| {
             let avail = ui.available_width() - 8.0;
@@ -190,9 +243,9 @@ impl App {
                 // .pl-list: rows with 2 between
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.set_width(avail);
-                for (cover, title, sub, page) in &cards {
-                    if covers::row(ui, &mut self.images, cover, title, sub).clicked() {
-                        go = Some(page.clone());
+                for c in cards.iter() {
+                    if covers::row(ui, &mut self.images, &c.cover.cover(), &c.title, &c.sub).clicked() {
+                        go = Some(c.page.clone());
                     }
                 }
             } else {
@@ -202,16 +255,16 @@ impl App {
                 for row in cards.chunks(per_row) {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 18.0;
-                        for (cover, title, sub, page) in row {
-                            if covers::card(ui, &mut self.images, cover, w, title, sub).clicked() {
-                                go = Some(page.clone());
+                        for c in row {
+                            if covers::card(ui, &mut self.images, &c.cover.cover(), w, &c.title, &c.sub).clicked() {
+                                go = Some(c.page.clone());
                             }
                         }
                     });
                     ui.add_space(22.0 - ui.spacing().item_spacing.y);
                 }
             }
-            if lib.playlists.is_empty() {
+            if no_playlists {
                 ui.add_space(8.0);
                 App::muted(ui, "Создайте свой первый плейлист: в него можно класть треки из SoundCloud, YouTube и ваших файлов вперемешку. Через правый клик по любому треку → «Добавить в плейлист».");
             }
@@ -225,15 +278,17 @@ impl App {
     /// what it gathers and how many songs; play, shuffle, "Сохранить как плейлист"; the songs
     /// with their service marked. No filter or order: the list orders itself.
     fn smart_page(&mut self, ui: &mut Ui, kind: &str) {
-        let liked: Vec<Track> = state::get().library.read().unwrap().likes.iter().map(|l| l.track.clone()).collect();
-        let (title, desc, hue) = crate::stats::SMART.iter().find(|s| s.0 == kind).map(|s| (s.1, s.2, s.3)).unwrap_or(("", "", 160.0));
-        let tracks = crate::stats::smart(kind, &liked, 100);
+        let lists = self.smart_lists();
+        let Some(SmartList { title, desc, hue, tracks, .. }) = lists.iter().find(|l| l.kind == kind) else {
+            App::muted(ui, "Плейлист не найден.");
+            return;
+        };
         let source = PlaySource { page: "smart".into(), id: Some(kind.to_string()), title: None, cover: None, kind: None };
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let art = 210.0;
             let (rect, _) = ui.allocate_exact_size(vec2(art, art), egui::Sense::hover());
-            covers::paint(ui, &mut self.images, &covers::Cover::Smart { hue, tracks: &tracks }, rect, false);
+            covers::paint(ui, &mut self.images, &covers::Cover::Smart { hue: *hue, arts: &covers::arts_of(tracks) }, rect, false);
             ui.add_space(28.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -266,7 +321,7 @@ impl App {
             ui.vertical_centered(|ui| App::muted(ui, "Пока пусто — слушайте музыку, и плейлист наполнится сам."));
             return;
         }
-        self.track_list_badged(ui, &tracks, Some(source));
+        self.track_list_badged(ui, tracks, Some(source));
     }
 
     /// A list of songs of yours (PlaylistPage.tsx): the cover, what it is, its name and
@@ -278,46 +333,33 @@ impl App {
             self.smart_page(ui, &kind);
             return;
         }
-        let lib = state::get().library.read().unwrap().clone();
-        let smart = id.strip_prefix("smart:");
-        let editable = id != "likes" && id != "offline" && smart.is_none();
-        // (song, added at, its item id)
-        let (title, eyebrow, description, cover, rows): (String, &str, Option<String>, Option<String>, Vec<(Track, String, String)>) = if let Some(kind) = smart {
-            let liked: Vec<Track> = lib.likes.iter().map(|l| l.track.clone()).collect();
-            let (t, desc) = crate::stats::SMART.iter().find(|s| s.0 == kind).map(|s| (s.1, s.2)).unwrap_or(("", ""));
-            let tracks = crate::stats::smart(kind, &liked, 100);
-            (crate::i18n::t(t), "Собрано для вас", Some(crate::i18n::t(desc)), tracks.first().and_then(artwork_of), tracks.into_iter().map(|t| { let id = t.id.clone(); (t, String::new(), id) }).collect())
-        } else if id == "offline" {
-            let tracks = self.saved_tracks();
-            (crate::i18n::t("Скачанное"), "Плейлист", None, None, tracks.into_iter().map(|t| { let id = t.id.clone(); (t, String::new(), id) }).collect())
-        } else if id == "likes" {
-            (crate::i18n::t("Понравившиеся"), "Ваши лайки", None, None, lib.likes.iter().map(|l| (l.track.clone(), l.added_at.clone(), l.track.id.clone())).collect())
-        } else if let Some(p) = lib.playlists.iter().find(|p| p.id == id) {
-            let cover = p.icon.clone().filter(|i| !i.is_empty()).or_else(|| p.items.first().and_then(|i| artwork_of(&i.track)));
-            (p.title.clone(), "Плейлист", p.description.clone().filter(|d| !d.is_empty()), cover, p.items.iter().map(|i| (i.track.clone(), i.added_at.clone(), i.id.clone())).collect())
-        } else {
+        let editable = id != "likes" && id != "offline";
+        // the songs saved offline are named from the queue too
+        let queue = if id == "offline" { self.view.queue.len() } else { 0 };
+        let key_of_list = (self.shared.stamp, id.to_string(), queue);
+        // (taken out for a moment: the list is worked out with the whole app at hand)
+        let mut memo = std::mem::take(&mut self.pages.lists.list);
+        let list = memo.get(key_of_list.clone(), || self.load_list(id));
+        self.pages.lists.list = memo;
+        let Some(list) = list.as_ref() else {
             App::muted(ui, "Плейлист не найден.");
             return;
         };
-        let dated = rows.iter().any(|r| !r.1.is_empty());
-        let created = lib.playlists.iter().find(|p| p.id == id).map(|p| p.created_at.clone());
-        // how much of this list is saved for offline
-        let saved: std::collections::HashSet<String> = if smart.is_none() && id != "offline" { self.downloads.saved().into_iter().map(|e| e.id).collect() } else { Default::default() };
-        let (off_total, off_kept) = if smart.is_none() && id != "offline" { crate::keep::status(id, &saved) } else { (0, 0) };
+        let (off_total, off_kept) = list.offline;
 
         // the order and the filter
         let (key, asc) = track_sort();
-        let filter = self.pages.playlist_filter.clone();
-        let f = crate::player::matching::simplify(&filter);
-        let filtered: Vec<(Track, String, String)> = if f.is_empty() { rows.clone() } else { rows.iter().filter(|(t, _, _)| crate::player::matching::simplify(&format!("{} {}", t.title, t.artist_line())).contains(&f)).cloned().collect() };
-        let shown = sort_rows(&filtered, key, asc);
-        let tracks: Vec<Track> = shown.iter().map(|r| r.0.clone()).collect();
+        let f = crate::player::matching::simplify(&self.pages.playlist_filter);
+        let (stamp, name, queue) = key_of_list;
+        let shown = self.pages.lists.shown.get((stamp, name, queue, f.clone(), key, asc), || {
+            let at = arrange(&list.tracks, &list.rows, &f, key, asc);
+            let own = f.is_empty() && key == SortKey::Custom && asc;
+            Shown { tracks: (!own).then(|| at.iter().map(|&i| list.tracks[i].clone()).collect()), at }
+        });
+        let tracks: &[Track] = shown.tracks.as_deref().unwrap_or(&list.tracks);
         // drag to reorder: your own lists in their own order, nothing filtered out
         let can_reorder = (editable || id == "likes") && f.is_empty() && key == SortKey::Custom && asc;
-        let source = match smart {
-            Some(kind) => PlaySource { page: "smart".into(), id: Some(kind.to_string()), title: None, cover: None, kind: None },
-            None => PlaySource { page: "playlist".into(), id: Some(id.to_string()), title: None, cover: None, kind: None },
-        };
+        let source = PlaySource { page: "playlist".into(), id: Some(id.to_string()), title: None, cover: None, kind: None };
 
         // .pl-hero: the cover (210), 28 to the text, all at the bottom
         ui.add_space(8.0);
@@ -325,24 +367,20 @@ impl App {
             let art = 210.0;
             // PlaylistCover at 210: the likes' gradient, your own picture or the first four covers
             let (rect, _) = ui.allocate_exact_size(vec2(art, art), egui::Sense::hover());
-            let all: Vec<Track> = rows.iter().take(40).map(|r| r.0.clone()).collect();
-            let icon = lib.playlists.iter().find(|p| p.id == id).and_then(|p| p.icon.clone());
-            let pic = if id == "likes" { covers::Cover::Liked } else { covers::Cover::Playlist { icon: icon.as_deref(), tracks: &all } };
-            covers::paint(ui, &mut self.images, &pic, rect, false);
-            let _ = &cover;
+            covers::paint(ui, &mut self.images, &list.cover.cover(), rect, false);
             ui.add_space(28.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 // the text sits at the bottom, by the cover's lower edge
-                let lines = 4.0 + if description.is_some() { 1.0 } else { 0.0 };
+                let lines = 4.0 + if list.description.is_some() { 1.0 } else { 0.0 };
                 ui.add_space((art - (lines * 26.0 + 56.0)).max(0.0));
-                ui.label(egui::RichText::new(crate::i18n::t(eyebrow).to_uppercase()).font(theme::medium(12.0)).color(theme::ink3()).extra_letter_spacing(1.0));
-                ui.label(egui::RichText::new(&title).font(theme::heavy(46.0)).color(INK));
-                if let Some(d) = &description {
+                ui.label(egui::RichText::new(crate::i18n::t(list.eyebrow).to_uppercase()).font(theme::medium(12.0)).color(theme::ink3()).extra_letter_spacing(1.0));
+                ui.label(egui::RichText::new(&list.title).font(theme::heavy(46.0)).color(INK));
+                if let Some(d) = &list.description {
                     App::muted(ui, d);
                 }
-                let mut meta = crate::i18n::tracks(rows.len());
-                if let Some(c) = &created {
+                let mut meta = crate::i18n::tracks(list.tracks.len());
+                if let Some(c) = &list.created {
                     meta.push_str(&format!(" · {} {}", crate::i18n::t("создан"), date(c)));
                 }
                 if off_kept > 0 {
@@ -353,10 +391,10 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if widgets::btn(ui, Some("play"), "Слушать", true).clicked() && !tracks.is_empty() {
-                        self.player.play_queue(tracks.clone(), 0, Some(source.clone()));
+                        self.player.play_queue(tracks.to_vec(), 0, Some(source.clone()));
                     }
                     if widgets::btn(ui, Some("shuffle"), "Вперемешку", false).clicked() && !tracks.is_empty() {
-                        let shuffled = crate::player::queue::shuffled(&tracks, None);
+                        let shuffled = crate::player::queue::shuffled(tracks, None);
                         self.player.play_queue(shuffled, 0, Some(source.clone()));
                     }
                     if off_total > 0 {
@@ -366,12 +404,12 @@ impl App {
                             self.dialog = Some(Dialog::Download { picked: vec![id.to_string()], follow: true });
                         }
                     }
-                    if smart.is_none() && id != "offline" {
+                    if id != "offline" {
                         let r = widgets::round_button(ui, ic::MORE, 42.0, widgets::Round::Soft, false, "");
                         if r.clicked() {
                             self.pages.playlist_menu = !self.pages.playlist_menu;
                         }
-                        self.playlist_more(ui, id, r.rect, &title, &rows, off_kept > 0 || crate::keep::get().lists.iter().any(|l| l == id), off_total > off_kept);
+                        self.playlist_more(ui, id, r.rect, list);
                     }
                 });
             });
@@ -390,7 +428,7 @@ impl App {
             if r.clicked() {
                 self.pages.sort_menu = !self.pages.sort_menu;
             }
-            if can_reorder && rows.len() > 1 {
+            if can_reorder && tracks.len() > 1 {
                 ui.label(egui::RichText::new(crate::i18n::t("Перетаскивайте треки, чтобы поменять порядок")).font(theme::body(12.5)).color(theme::ink3()));
             }
             if key != SortKey::Custom {
@@ -415,44 +453,78 @@ impl App {
         self.pages.sort_menu = open;
         ui.add_space(16.0);
 
-        if rows.is_empty() {
+        if list.tracks.is_empty() {
             App::muted(ui, if id == "likes" { "Нажмите ♥ у любого трека, и он появится здесь." } else { "Пока пусто. Правый клик по треку → «Добавить в плейлист»." });
             return;
         }
         // .track-head: "Трек", "Добавлен", "Время" (pressing one sorts by it)
-        if dated {
+        if list.dated {
             let arrow = |k: SortKey| if key == k { if asc { " ↑" } else { " ↓" } } else { "" };
             let labels = [format!("{}{}", crate::i18n::t("Трек"), arrow(SortKey::Title)), format!("{}{}", crate::i18n::t("Добавлен"), arrow(SortKey::Added)), format!("{}{}", crate::i18n::t("Время"), arrow(SortKey::Duration))];
             if let Some(i) = widgets::track_head(ui, [labels[0].as_str(), labels[1].as_str(), labels[2].as_str()]) {
                 press_sort([SortKey::Title, SortKey::Added, SortKey::Duration][i]);
             }
         }
-        let shown_items: Vec<String> = shown.iter().map(|r| r.2.clone()).collect();
-        let added: Vec<String> = shown.iter().map(|r| ago(&r.1)).collect();
-        let extra = move |i: usize| added.get(i).cloned().filter(|s| !s.is_empty());
-        let menu_items = if editable { Some((id, shown_items.as_slice())) } else { None };
+        // asked only for the rows on screen
+        let row = |i: usize| shown.at.get(i).and_then(|&i| list.rows.get(i));
+        let extra = |i: usize| row(i).map(|r| ago(&r.added)).filter(|s| !s.is_empty());
+        let item = |i: usize| row(i).map(|r| r.item.clone());
+        let items: Option<super::ItemOf> = if editable { Some((id, &item)) } else { None };
         if can_reorder {
-            if let Some((from, to)) = self.track_list_reorder(ui, &tracks, Some(source), menu_items, &extra, dated) {
+            if let Some((from, to)) = self.track_list_reorder(ui, tracks, Some(source), items, &extra, list.dated) {
                 // the rows are the list's own order here: no filter, the custom order up
-                let (track_id, item_id) = (shown[from].0.id.clone(), shown[from].2.clone());
-                let pid = id.to_string();
-                state::get().update_library(|l| if pid == "likes" { l.move_like(&track_id, to) } else { l.move_in_playlist(&pid, &item_id, to) });
+                let (track_id, item_id) = (&list.tracks[from].id, &list.rows[from].item);
+                state::get().update_library(|l| if id == "likes" { l.move_like(track_id, to) } else { l.move_in_playlist(id, item_id, to) });
             }
         } else {
-            self.track_list(ui, &tracks, Some(source), menu_items, &extra, dated);
+            self.track_list(ui, tracks, Some(source), items, &extra, list.dated);
         }
     }
 
+    /// a list of yours by its id ("likes", "offline" or a playlist), if there is one
+    fn load_list(&self, id: &str) -> Option<List> {
+        let plain = |t: &Track| Row { added: String::new(), item: t.id.clone() };
+        let mut list = List { title: String::new(), eyebrow: "Плейлист", description: None, cover: Kept::Liked, tracks: vec![], rows: vec![], dated: false, created: None, icon: None, offline: (0, 0) };
+        if id == "offline" {
+            list.tracks = self.saved_tracks();
+            list.title = crate::i18n::t("Скачанное");
+            list.rows = list.tracks.iter().map(plain).collect();
+            list.cover = Kept::Playlist { icon: None, arts: covers::arts_of(list.tracks.iter().take(40)) };
+            return Some(list);
+        }
+        list.offline = crate::keep::status(id, &self.saved_now().ids);
+        let lib = state::get().library.read().unwrap();
+        if id == "likes" {
+            list.title = crate::i18n::t("Понравившиеся");
+            list.eyebrow = "Ваши лайки";
+            list.tracks = lib.likes.iter().map(|l| l.track.clone()).collect();
+            list.rows = lib.likes.iter().map(|l| Row { added: l.added_at.clone(), item: l.track.id.clone() }).collect();
+        } else {
+            let p = lib.playlists.iter().find(|p| p.id == id)?;
+            list.title = p.title.clone();
+            list.description = p.description.clone().filter(|d| !d.is_empty());
+            list.cover = covers::of_playlist(p);
+            list.created = Some(p.created_at.clone());
+            list.icon = p.icon.clone();
+            list.tracks = p.items.iter().map(|i| i.track.clone()).collect();
+            list.rows = p.items.iter().map(|i| Row { added: i.added_at.clone(), item: i.id.clone() }).collect();
+        }
+        list.dated = list.rows.iter().any(|r| !r.added.is_empty());
+        Some(list)
+    }
+
     /// the playlist's "…" (as the page's menu): share the code, offline, cover, rename, delete
-    #[allow(clippy::too_many_arguments)]
-    fn playlist_more(&mut self, ui: &mut Ui, id: &str, anchor: Rect, title: &str, rows: &[(Track, String, String)], has_offline: bool, can_download: bool) {
+    fn playlist_more(&mut self, ui: &mut Ui, id: &str, anchor: Rect, list: &List) {
+        if !self.pages.playlist_menu {
+            return;
+        }
         let is_likes = id == "likes";
-        let lib = state::get().library.read().unwrap().clone();
-        let playlist = lib.playlists.iter().find(|p| p.id == id).cloned();
+        let (total, kept) = list.offline;
+        let (can_download, has_offline) = (total > kept, kept > 0 || crate::keep::is_followed(id));
         let mut entries: Vec<(widgets::MenuEntry, &str)> = Vec::new();
         let e = |icon: &'static str, label: &str, danger: bool| widgets::MenuEntry { icon: Some(icon), label: crate::i18n::t(label), danger };
         if is_likes {
-            if !rows.is_empty() {
+            if !list.tracks.is_empty() {
                 entries.push((e("share", "Скопировать код", false), "share"));
             }
             entries.push((e("plus", "Вставить код или ссылку", false), "paste"));
@@ -465,26 +537,25 @@ impl App {
         if has_offline {
             entries.push((e("trash", "Удалить скачанное", true), "unkeep"));
         }
-        if let Some(p) = &playlist {
+        if !is_likes {
             entries.push((e("image", "Сменить обложку", false), "cover"));
-            if p.icon.as_deref().is_some_and(|i| !i.is_empty()) {
+            if list.icon.as_deref().is_some_and(|i| !i.is_empty()) {
                 entries.push((widgets::MenuEntry { icon: None, label: crate::i18n::t("Убрать обложку"), danger: false }, "uncover"));
             }
             entries.push((e("pencil", "Переименовать", false), "rename"));
             entries.push((e("trash", "Удалить плейлист", true), "delete"));
         }
-        let list: Vec<widgets::MenuEntry> = entries.iter().map(|(m, _)| widgets::MenuEntry { icon: m.icon, label: m.label.clone(), danger: m.danger }).collect();
+        let menu: Vec<widgets::MenuEntry> = entries.iter().map(|(m, _)| widgets::MenuEntry { icon: m.icon, label: m.label.clone(), danger: m.danger }).collect();
         let mut open = self.pages.playlist_menu;
-        let chosen = widgets::drop_menu(ui, "playlist-menu", anchor, &mut open, &list).map(|i| entries[i].1);
+        let chosen = widgets::drop_menu(ui, "playlist-menu", anchor, &mut open, &menu).map(|i| entries[i].1);
         self.pages.playlist_menu = open;
-        let tracks: Vec<Track> = rows.iter().map(|r| r.0.clone()).collect();
         match chosen {
             Some("share") => {
                 let code = crate::import::encode_code(&crate::import::Shared {
-                    title: if is_likes { "Понравившиеся".into() } else { title.to_string() },
-                    description: playlist.as_ref().and_then(|p| p.description.clone()),
-                    icon: playlist.as_ref().and_then(|p| p.icon.clone()),
-                    tracks,
+                    title: if is_likes { "Понравившиеся".into() } else { list.title.clone() },
+                    description: list.description.clone(),
+                    icon: list.icon.clone(),
+                    tracks: list.tracks.clone(),
                     likes: is_likes,
                 });
                 ui.ctx().copy_text(code);
@@ -500,11 +571,11 @@ impl App {
             }
             Some("unkeep") => {
                 crate::keep::remove(&[id.to_string()]);
-                let saved: std::collections::HashSet<String> = self.downloads.saved().into_iter().map(|e| e.id).collect();
+                let saved = self.saved_now();
                 // a song that another list still keeps offline stays
                 let others: std::collections::HashSet<String> = crate::keep::tracks_of(&crate::keep::get().lists).into_iter().map(|t| t.id).collect();
-                let ids: Vec<String> = crate::keep::scope_tracks(id).into_iter().filter(|t| saved.contains(&t.id) && !others.contains(&t.id)).map(|t| t.id).collect();
-                self.downloads.remove(&ids);
+                let ids: Vec<String> = crate::keep::scope_tracks(id).into_iter().filter(|t| saved.ids.contains(&t.id) && !others.contains(&t.id)).map(|t| t.id).collect();
+                self.forget_saved(&ids);
                 self.toast(&if ids.is_empty() { crate::i18n::t("Эти песни нужны другим спискам, оставил") } else { format!("{} {}", crate::i18n::t("Удалено копий:"), ids.len()) });
             }
             Some("cover") => {
@@ -531,10 +602,10 @@ impl App {
                 });
             }
             Some("rename") => {
-                let d = playlist.as_ref().and_then(|p| p.description.clone()).unwrap_or_default();
-                self.dialog = Some(Dialog::Rename { id: id.to_string(), title: title.to_string(), description: d });
+                let d = list.description.clone().unwrap_or_default();
+                self.dialog = Some(Dialog::Rename { id: id.to_string(), title: list.title.clone(), description: d });
             }
-            Some("delete") => self.dialog = Some(Dialog::ConfirmDelete { id: id.to_string(), title: title.to_string() }),
+            Some("delete") => self.dialog = Some(Dialog::ConfirmDelete { id: id.to_string(), title: list.title.clone() }),
             _ => {}
         }
     }
@@ -571,4 +642,32 @@ pub fn square_data_url(path: &std::path::Path, size: u32) -> Option<String> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 86).encode_image(&cut).ok()?;
     use base64::Engine;
     Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(songs: &[(&str, f64, &str)]) -> (Vec<Track>, Vec<Row>) {
+        (songs.iter().map(|s| Track { title: s.0.into(), duration_ms: s.1, ..Default::default() }).collect(), songs.iter().map(|s| Row { added: s.2.into(), item: String::new() }).collect())
+    }
+
+    #[test]
+    fn sorts_both_ways_and_ties_keep_their_order() {
+        let (t, r) = rows(&[("б", 3.0, "2026-02"), ("А", 1.0, "2026-03"), ("в", 3.0, "2026-01"), ("а", 2.0, "2026-03")]);
+        let by = |key, asc| arrange(&t, &r, "", key, asc);
+        assert_eq!(by(SortKey::Title, true), [1, 3, 0, 2]);
+        assert_eq!(by(SortKey::Title, false), [2, 0, 1, 3]);
+        assert_eq!(by(SortKey::Duration, false), [0, 2, 3, 1]);
+        assert_eq!(by(SortKey::Added, false), [1, 3, 0, 2]);
+        assert_eq!(by(SortKey::Custom, true), [0, 1, 2, 3]);
+        assert_eq!(by(SortKey::Custom, false), [3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn the_filter_keeps_the_places_in_the_list() {
+        let (t, r) = rows(&[("Звезда", 3.0, ""), ("Группа крови", 2.0, ""), ("Звезда по имени Солнце", 1.0, "")]);
+        assert_eq!(arrange(&t, &r, "звезда", SortKey::Custom, true), [0, 2]);
+        assert_eq!(arrange(&t, &r, "звезда", SortKey::Duration, true), [2, 0]);
+    }
 }

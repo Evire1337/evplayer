@@ -5,11 +5,14 @@
 //! that were deleted drop out. Kept in evplayer.offline.v1 in the page's shape.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Source, Track};
 use crate::store::kv;
+use crate::store::state::Library;
 
 const KEY: &str = "evplayer.offline.v1";
 pub const LIKES: &str = "likes";
@@ -22,11 +25,24 @@ pub struct KeepState {
     pub failed: Vec<String>,
 }
 
+/// the state as last read or written (pages ask for it on every frame)
+static LAST: Mutex<Option<KeepState>> = Mutex::new(None);
+
+fn with<R>(f: impl FnOnce(&KeepState) -> R) -> R {
+    f(LAST.lock().unwrap().get_or_insert_with(|| kv::read_state(&crate::state::get().kv, KEY).unwrap_or_default()))
+}
+
 pub fn get() -> KeepState {
-    kv::read_state(&crate::state::get().kv, KEY).unwrap_or_default()
+    with(KeepState::clone)
+}
+
+/// a list is followed: it keeps itself complete
+pub fn is_followed(scope: &str) -> bool {
+    with(|s| s.lists.iter().any(|l| l == scope))
 }
 
 fn put(s: &KeepState) {
+    *LAST.lock().unwrap() = Some(s.clone());
     kv::write_state(&crate::state::get().kv, KEY, s, 0);
     crate::events::repaint();
 }
@@ -78,12 +94,17 @@ pub fn title_of(scope: &str) -> String {
     crate::state::get().library.read().unwrap().playlists.iter().find(|p| p.id == scope).map(|p| p.title.clone()).unwrap_or_else(|| crate::i18n::t("Плейлист"))
 }
 
+fn tracks_in<'a>(lib: &'a Library, scope: &str) -> impl Iterator<Item = &'a Track> {
+    let likes = if scope == LIKES { lib.likes.as_slice() } else { &[] };
+    let items = lib.playlists.iter().find(|p| p.id == scope).map(|p| p.items.as_slice()).unwrap_or_default();
+    likes.iter().map(|l| &l.track).chain(items.iter().map(|i| &i.track))
+}
+
 /// the songs of a scope that can be kept, without repeats
 pub fn scope_tracks(scope: &str) -> Vec<Track> {
     let lib = crate::state::get().library.read().unwrap();
-    let all: Vec<&Track> = if scope == LIKES { lib.likes.iter().map(|l| &l.track).collect() } else { lib.playlists.iter().find(|p| p.id == scope).map(|p| p.items.iter().map(|i| &i.track).collect()).unwrap_or_default() };
     let mut seen = HashSet::new();
-    all.into_iter().filter(|t| keepable(t) && seen.insert(t.id.clone())).cloned().collect()
+    tracks_in(&lib, scope).filter(|t| keepable(t) && seen.insert(t.id.clone())).cloned().collect()
 }
 
 /// every song of several scopes, once
@@ -94,8 +115,10 @@ pub fn tracks_of(scopes: &[String]) -> Vec<Track> {
 
 /// (songs, of them saved)
 pub fn status(scope: &str, saved: &HashSet<String>) -> (usize, usize) {
-    let t = scope_tracks(scope);
-    (t.len(), t.iter().filter(|t| saved.contains(&t.id)).count())
+    let lib = crate::state::get().library.read().unwrap();
+    let mut seen = HashSet::new();
+    let ids = tracks_in(&lib, scope).filter(|t| keepable(t)).map(|t| t.id.as_str()).filter(|id| seen.insert(*id));
+    ids.fold((0, 0), |(n, kept), id| (n + 1, kept + saved.contains(id) as usize))
 }
 
 /// the likes and every playlist
@@ -127,12 +150,24 @@ pub fn songs(n: usize) -> String {
 }
 
 /// when the followed lists are looked at next (4 s after the last change, as the page did)
-static DUE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static DUE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static WAKE: std::sync::Condvar = std::sync::Condvar::new();
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
 
-/// the library or the followed lists changed: top up a moment later
+/// how many times the library changed since the start
+static LIBRARY: AtomicU64 = AtomicU64::new(0);
+
+/// Another number means the likes or playlists may have changed: the pages keep what they
+/// worked out from the library until then. Read it before reading the library.
+pub fn library_version() -> u64 {
+    LIBRARY.load(Ordering::Acquire)
+}
+
+/// The library or the followed lists changed (State::update_library calls this after every
+/// change): the pages look again, and the lists top up a moment later.
 pub fn changed() {
+    LIBRARY.fetch_add(1, Ordering::Release);
+    crate::events::repaint();
     *DUE.lock().unwrap() = Some(std::time::Instant::now() + SETTLE);
     WAKE.notify_all();
 }

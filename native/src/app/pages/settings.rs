@@ -778,7 +778,12 @@ impl App {
         kit::card(ui, "Очистка", "", None, |ui| {
             kit::row(ui, "Кэш", "Обложки и ответы сервисов — скачаются заново, когда понадобятся", |ui| {
                 if widgets::btn(ui, None, "Очистить", false).clicked() {
-                    let _ = std::fs::remove_dir_all(crate::app::cache_dir().join("covers"));
+                    let covers = crate::app::cache_dir().join("covers");
+                    let _ = std::fs::remove_dir_all(&covers);
+                    // the folder itself is made only at the start: without it no cover would be
+                    // kept again until then
+                    let _ = std::fs::create_dir_all(&covers);
+                    super::home::forget_answers();
                     self.images.release_all();
                     self.pages.data_usage = None;
                     self.toast("Кэш очищен");
@@ -807,9 +812,8 @@ impl App {
 
     /// "Скачанное для офлайн" (OfflineCard)
     fn offline_card(&mut self, ui: &mut Ui) {
-        let saved = self.downloads.saved();
-        let count = saved.len();
-        let bytes: u64 = saved.iter().map(|e| e.size).sum();
+        let saved = self.saved_now();
+        let (count, bytes) = (saved.ids.len(), saved.bytes);
         let lists = crate::keep::get().lists;
         kit::card(ui, "Скачанное для офлайн", "Песни из SoundCloud и YouTube, сохранённые на этом компьютере: играют без интернета", None, |ui| {
             let (title, hint) = if count > 0 {
@@ -861,6 +865,7 @@ impl App {
                     if widgets::btn(ui, None, "Удалить", false).clicked() {
                         crate::keep::remove(&lists);
                         self.downloads.clear();
+                        crate::app::cache::saved_changed();
                         self.toast("Скачанное удалено");
                     }
                 });
@@ -990,7 +995,7 @@ impl App {
         drop(lib);
         let history = state::get().history.lock().unwrap().entries.len();
         let queue = self.view.queue.len();
-        let offline = self.downloads.saved().len();
+        let offline = self.saved_now().ids.len();
         let ready = probe_ready(&sample);
         let report = {
             let mut lines = vec![
