@@ -9,6 +9,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::state::LIBRARY;
+
 /// the page's origin in the Tauri build on Windows, as Chromium prefixes its keys
 const ORIGINS: &[&[u8]] = &[b"_http://tauri.localhost\x00\x01", b"_https://tauri.localhost\x00\x01"];
 
@@ -91,9 +93,55 @@ pub fn read_webview_storage(source: &Path, scratch: &Path) -> Result<Option<BTre
     Ok((!out.is_empty()).then_some(out))
 }
 
+/// The Tauri build also wrote likes and playlists to a file after every change, because the
+/// page's storage reaches the disk with a delay: a like added just before the update may be only
+/// there. The newer of the two is taken, as that build did at its own start, and the file alone
+/// when the storage has no library (or could not be read)
+pub fn with_newer_library(values: Option<BTreeMap<String, String>>, copy: Option<&str>) -> Option<BTreeMap<String, String>> {
+    use serde_json::{json, Value};
+    let Some(copy) = copy.and_then(|c| serde_json::from_str::<Value>(c).ok()) else { return values };
+    let (Some(saved), true, true) = (copy["savedAt"].as_f64(), copy["likes"].is_array(), copy["playlists"].is_array()) else { return values };
+    let mut values = values.unwrap_or_default();
+    let mut library = values.get(LIBRARY).and_then(|l| serde_json::from_str::<Value>(l).ok()).filter(|l| l["state"].is_object()).unwrap_or_else(|| json!({ "state": {}, "version": 0 }));
+    if library["state"]["likes"].is_array() && library["state"]["savedAt"].as_f64().unwrap_or(0.0) >= saved {
+        return Some(values);
+    }
+    for key in ["likes", "playlists", "savedAt"] {
+        library["state"][key] = copy[key].clone();
+    }
+    values.insert(LIBRARY.to_string(), library.to_string());
+    Some(values)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn storage(library: &str) -> Option<BTreeMap<String, String>> {
+        Some([(LIBRARY.to_string(), library.to_string()), ("evplayer.volume".to_string(), "0.5".to_string())].into())
+    }
+
+    fn likes(values: &Option<BTreeMap<String, String>>) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&values.as_ref().unwrap()[LIBRARY]).unwrap()["state"]["likes"].clone()
+    }
+
+    #[test]
+    fn the_last_likes_come_from_the_file_when_the_storage_is_behind() {
+        let copy = r#"{"savedAt":20,"likes":["new"],"playlists":[]}"#;
+        let old = r#"{"state":{"likes":["old"],"playlists":[],"savedAt":10},"version":0}"#;
+        let newer = r#"{"state":{"likes":["old"],"playlists":[],"savedAt":30},"version":0}"#;
+        let unstamped = r#"{"state":{"likes":["old"],"playlists":[]},"version":0}"#;
+        let taken = with_newer_library(storage(old), Some(copy));
+        assert_eq!(likes(&taken), serde_json::json!(["new"]));
+        assert_eq!(taken.unwrap()["evplayer.volume"], "0.5");
+        assert_eq!(likes(&with_newer_library(storage(unstamped), Some(copy))), serde_json::json!(["new"]));
+        assert_eq!(likes(&with_newer_library(storage(newer), Some(copy))), serde_json::json!(["old"]));
+        // nothing but the file, a broken file, no file
+        assert_eq!(likes(&with_newer_library(None, Some(copy))), serde_json::json!(["new"]));
+        assert_eq!(with_newer_library(storage(old), Some("{\"savedAt\":9")), storage(old));
+        assert_eq!(with_newer_library(storage(old), None), storage(old));
+        assert_eq!(with_newer_library(None, None), None);
+    }
 
     #[test]
     fn data_that_cannot_be_read_yet_is_an_error_and_not_an_empty_library() {

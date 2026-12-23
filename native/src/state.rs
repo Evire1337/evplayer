@@ -41,18 +41,32 @@ pub fn init(data_dir: PathBuf) -> &'static Arc<State> {
         let store_dir = data_dir.join("native");
         let scratch = std::env::temp_dir().join("EvPlayer");
         // left when the Tauri build's data was there and could not be read: tried again at the
-        // next start, and what it holds wins over the little saved since
+        // next start, and what it holds wins over the little saved since (but not over a library
+        // that did come along, from the file)
+        const HAS_LIBRARY: &str = "library taken; ";
         let pending = store_dir.join("import-pending");
-        let again = pending.exists();
+        let before = std::fs::read_to_string(&pending).ok();
+        let again = before.is_some();
+        let has_library = before.is_some_and(|b| b.starts_with(HAS_LIBRARY));
+        let library_file = data_dir.join("library-copy.json");
         let kv = Kv::open(store_dir, again, || {
             if std::env::var_os("EVPLAYER_NO_IMPORT").is_some() {
                 return None;
             }
             // the first start: what the Tauri build saved comes along
             let dir = crate::store::import::webview_storage_dir()?;
+            let copy = std::fs::read_to_string(&library_file).ok();
+            let with_copy = |found| {
+                let mut found = crate::store::import::with_newer_library(found, copy.as_deref());
+                if has_library {
+                    found.as_mut().map(|f| f.remove(LIBRARY));
+                }
+                found
+            };
             match crate::store::import::read_patiently(&dir, &scratch, 20, std::time::Duration::from_millis(500)) {
                 Ok(found) => {
                     let _ = std::fs::remove_file(&pending);
+                    let found = with_copy(found);
                     if let Some(f) = &found {
                         eprintln!("[state] took {} values from the Tauri build", f.len());
                     }
@@ -60,8 +74,10 @@ pub fn init(data_dir: PathBuf) -> &'static Arc<State> {
                 }
                 Err(e) => {
                     eprintln!("[state] the Tauri build's data could not be read: {e}");
-                    let _ = std::fs::write(&pending, e);
-                    None
+                    let found = with_copy(None);
+                    let kept = has_library || found.is_some();
+                    let _ = std::fs::write(&pending, format!("{}{e}", if kept { HAS_LIBRARY } else { "" }));
+                    found
                 }
             }
         });
