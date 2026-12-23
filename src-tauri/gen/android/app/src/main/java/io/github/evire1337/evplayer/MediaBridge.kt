@@ -21,6 +21,10 @@ class MediaBridge(private val context: Context) {
   @JavascriptInterface
   fun installUpdate(url: String) = UpdateInstaller.install(context, url)
 
+  /** a PNG into the gallery (Pictures/EvPlayer); "" when it is there, else what went wrong */
+  @JavascriptInterface
+  fun savePicture(name: String, base64: String): String = PictureSaver.save(context, name, base64)
+
   /** show Android's dialog that lets the app run in the background */
   @JavascriptInterface
   fun askToKeepRunning() = MainActivity.askToKeepRunning(context)

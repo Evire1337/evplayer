@@ -490,6 +490,24 @@ async fn save_text(app: AppHandle, name: String, text: String) -> Result<bool, S
     Ok(true)
 }
 
+/// a picture made by the page («Итоги года»), saved where the person chooses: the body is the
+/// PNG, the header its suggested name. Phones put it into the gallery instead (MediaBridge.kt)
+#[tauri::command]
+async fn save_png(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
+    let name = request.headers().get("x-file-name").and_then(|v| v.to_str().ok()).unwrap_or("EvPlayer.png").to_string();
+    let tauri::ipc::InvokeBody::Raw(png) = request.body() else { return Err("нужна картинка".into()) };
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("это не PNG".into());
+    }
+    let mut dialog = app.dialog().file().set_file_name(&name).add_filter("PNG", &["png"]);
+    if let Ok(dir) = app.path().picture_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(path) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(false) };
+    std::fs::write(path, png).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 #[tauri::command]
 async fn open_text(app: AppHandle, extensions: Vec<String>) -> Result<Vec<Value>, String> {
     let ext: Vec<&str> = extensions.iter().map(String::as_str).collect();
@@ -833,6 +851,7 @@ pub fn run() {
             local_watched_folders,
             local_unwatch_folder,
             save_text,
+            save_png,
             open_text,
             tray_set_options,
             tray_update,

@@ -16,6 +16,7 @@ const SettingsPage = lazy(() => import("@/pages/SettingsPage"));
 const ArtistPage = lazy(() => import("@/pages/ArtistPage"));
 const SmartPage = lazy(() => import("@/pages/SmartPage"));
 const CollectionPage = lazy(() => import("@/pages/CollectionPage"));
+const RecapDialog = lazy(() => import("@/recap/RecapDialog"));
 import ContextMenu from "@/ui/components/ContextMenu";
 import Toasts from "@/ui/components/Toasts";
 import ImportPill from "@/ui/components/ImportPill";
@@ -32,6 +33,7 @@ import TagEditorDialog from "@/files/tagEditor";
 import JamDialog from "@/jam/JamDialog";
 import JamFloat from "@/jam/JamFloat";
 import JamAsks from "@/jam/JamAsks";
+import { useRecap } from "@/recap/store";
 import { startInvites } from "@/jam/invites";
 import { useSettings } from "@/settings/store";
 import { IconBack } from "@/ui/components/Icons";
@@ -75,6 +77,7 @@ export default function App() {
   // songs saved for offline: the index, progress, and lists that keep themselves complete
   useEffect(() => startOffline(), []);
   useEffect(() => startInvites(), []);
+  const recapOpen = useRecap((s) => s.open);
   const asleep = useAsleep();
   const saver = useSettings((s) => s.memorySaver);
   useEffect(() => {
@@ -129,6 +132,7 @@ export default function App() {
       <JamDialog />
       <JamFloat />
       <JamAsks />
+      {recapOpen && <Suspense fallback={null}><RecapDialog /></Suspense>}
     </div>
   );
 }

@@ -239,6 +239,8 @@ export interface EvPlayerApi {
   };
   files: {
     saveText: (name: string, text: string) => Promise<boolean>;
+    /** asks where to put a picture; false when the person closes the dialog. Phones: see androidMedia.ts */
+    savePng: (name: string, png: Uint8Array) => Promise<boolean>;
     openText: (extensions: string[]) => Promise<Array<{ name: string; text: string }>>;
   };
   tray: {

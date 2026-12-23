@@ -1,0 +1,268 @@
+/* «Итоги года» (src/recap): stories over the whole window, and the card on Home that opens
+   them. Only transform and opacity move, so the graphics card does the work. */
+
+/* ---------- the card on Home ---------- */
+.recap-card { position: relative; border-radius: 28px; overflow: hidden; background: #0b3b33; box-shadow: 0 18px 44px rgba(0, 0, 0, 0.3); }
+.recap-card-open {
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px 24px; width: 100%; min-height: 148px; padding: 24px 76px 24px 32px; text-align: left; color: #f3fffa;
+  background: radial-gradient(60% 190% at 100% 0%, rgba(111, 240, 196, 0.62), rgba(111, 240, 196, 0.16) 55%, transparent 80%), radial-gradient(45% 160% at 0% 110%, rgba(46, 230, 166, 0.38), transparent 75%);
+}
+.recap-card-open .recap-shell { position: absolute; width: 420px; height: 420px; right: 90px; top: -150px; color: rgba(214, 255, 240, 0.13); transition: transform 900ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+.recap-card-open:hover .recap-shell { transform: rotate(24deg); }
+.recap-card-snail { position: relative; width: 78px; height: auto; transition: transform 500ms ease; }
+.recap-card-open:hover .recap-card-snail { transform: translateX(6px); }
+.recap-card-title { position: relative; font-weight: 800; font-size: clamp(24px, 3vw, 38px); line-height: 1.08; letter-spacing: -0.03em; text-wrap: balance; }
+.recap-card-go { position: relative; padding: 12px 20px; border-radius: 999px; background: #f3fffa; color: #06302a; font-weight: 600; white-space: nowrap; }
+.recap-card-close { position: absolute; right: 14px; top: 14px; width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #f3fffa; background: rgba(4, 34, 28, 0.45); }
+.recap-card-close:hover { background: rgba(4, 34, 28, 0.7); }
+.recap-open { height: 34px; margin-right: auto; font-size: 13px; }
+
+/* ---------- the stories ---------- */
+/* what they cover is not drawn at all; messages and people asking to join stay above */
+html.has-recap .app > :is(.backdrop, .titlebar, .rail, .content, .mini) { visibility: hidden; }
+html.has-recap .toasts { z-index: 75; top: calc(env(safe-area-inset-top, 0px) + 76px); bottom: auto; }
+html.has-recap .jam-asks { z-index: 75; }
+
+.recap {
+  --side: clamp(24px, 8vw, 128px);
+  --rise-ms: 500ms;
+  --top: calc(env(safe-area-inset-top, 0px) + 78px);
+  --bottom: calc(env(safe-area-inset-bottom, 0px) + 40px);
+  position: fixed; inset: 0; z-index: 70; overflow: hidden; outline: none; color: #fff; background: var(--ground);
+  touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer;
+}
+.recap img { pointer-events: none; }
+.recap-drag { position: absolute; left: 0; right: 0; top: 0; height: 14px; }
+html.is-phone .recap-drag { display: none; }
+
+/* two colours: a dark ground and soft bright blobs that drift over it */
+.recap-scenery { position: absolute; inset: 0; overflow: hidden; background: var(--dark); animation: recap-fade 700ms ease both; }
+.recap-scenery i { position: absolute; width: 130vmax; height: 130vmax; border-radius: 50%; background: radial-gradient(closest-side, var(--b1), var(--b2) 32%, var(--b3) 68%, var(--b4)); will-change: transform; }
+.recap-scenery i:nth-child(1) { right: -46vmax; top: -68vmax; opacity: 1; animation: recap-drift-a 19s ease-in-out infinite alternate; }
+.recap-scenery i:nth-child(2) { left: -58vmax; bottom: -74vmax; opacity: 0.85; animation: recap-drift-b 23s ease-in-out infinite alternate; }
+.recap-scenery i:nth-child(3) { width: 70vmax; height: 70vmax; left: 30%; top: 45%; opacity: 0.3; animation: recap-drift-c 17s ease-in-out infinite alternate; }
+.recap-scenery.v1 { transform: scaleX(-1); }
+.recap-scenery.v2 { transform: rotate(180deg); }
+.recap-scenery.v3 { transform: scaleY(-1); }
+/* the letters are white: the middle, where they are, stays darker than the edges */
+.recap-scenery::after { content: ""; position: absolute; inset: 0; background: radial-gradient(90% 70% at 50% 50%, rgba(0, 0, 0, 0.32), transparent); }
+
+@keyframes recap-fade { from { opacity: 0; } }
+@keyframes recap-drift-a { to { transform: translate(-16vmax, 14vmax) scale(1.12); } }
+@keyframes recap-drift-b { to { transform: translate(18vmax, -12vmax) scale(1.18); } }
+@keyframes recap-drift-c { from { transform: translate(-14vmax, 6vmax); } to { transform: translate(16vmax, -16vmax) scale(1.3); } }
+@keyframes recap-rise { from { opacity: 0; transform: translateY(46px); } }
+@keyframes recap-turn { from { rotate: var(--from, 0deg); } to { rotate: var(--to, 360deg); } }
+@keyframes recap-fill { from { transform: translateX(-101%); } to { transform: none; } }
+
+.recap .rise { animation: recap-rise var(--rise-ms) cubic-bezier(0.16, 0.84, 0.3, 1) both; animation-delay: calc(var(--i, 0) * 90ms + 120ms); }
+.recap .is-turning { animation: recap-turn 80s linear infinite; }
+
+/* progress and buttons */
+.recap-head { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + 14px); padding: 0 clamp(12px, 2vw, 28px); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+.recap-progress { display: flex; gap: 5px; }
+.recap-progress > span { flex: 1; height: 3px; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, 0.28); }
+.recap-progress > .is-done, .recap-progress i { background: #fff; }
+.recap-progress i { display: block; height: 100%; border-radius: 2px; animation: recap-fill var(--screen-ms) linear both; }
+.recap-controls { display: flex; justify-content: flex-end; gap: 8px; }
+.recap-round { pointer-events: auto; width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; background: rgba(0, 0, 0, 0.24); transition: background 120ms ease; }
+.recap-round:hover { background: rgba(0, 0, 0, 0.44); }
+
+/* the content of a screen */
+.recap-screen { position: absolute; inset: 0; isolation: isolate; }
+.recap-body { position: absolute; inset: 0; padding: var(--top) var(--side) var(--bottom); display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+.recap-body.is-low { justify-content: flex-end; padding-bottom: calc(var(--bottom) + 5vh); }
+.recap-lead { font-weight: 800; font-size: clamp(28px, min(8vw, 6.4vh), 64px); line-height: 1.05; letter-spacing: -0.035em; text-wrap: balance; }
+/* a digit is a little over half as wide as it is tall: the number fills the width it has */
+.recap-big { display: block; margin: 0.06em 0 0 -0.05em; font-weight: 800; font-size: min(var(--max, 40vh), calc((100vw - 2 * var(--side)) / (var(--chars) * 0.59))); line-height: 0.92; letter-spacing: -0.06em; white-space: nowrap; }
+.recap-unit { color: var(--tint); font-weight: 800; font-size: clamp(30px, min(9vw, 7vh), 72px); line-height: 1.05; letter-spacing: -0.035em; text-wrap: balance; }
+.recap-text { margin-top: 18px; max-width: 24em; font-weight: 500; font-size: clamp(18px, min(4.8vw, 3.2vh), 28px); line-height: 1.3; text-wrap: balance; }
+.recap-note { margin-top: 22px; font-weight: 500; font-size: clamp(15px, 2vh, 19px); opacity: 0.86; }
+.recap-eyebrow { color: var(--tint); font-weight: 600; font-size: clamp(17px, min(4.4vw, 2.8vh), 25px); }
+.recap-title { margin: 0; font: inherit; font-weight: 800; font-size: clamp(32px, min(9vw, 6.6vh), 68px); line-height: 1.02; letter-spacing: -0.04em; text-wrap: balance; }
+.recap-facts { display: flex; flex-wrap: wrap; gap: 14px 40px; margin-top: clamp(20px, 4vh, 44px); }
+.recap-fact { color: var(--tint); display: flex; flex-direction: column; font-weight: 500; font-size: clamp(14px, 2vh, 18px); }
+.recap-fact b { color: #fff; font-weight: 800; font-size: clamp(30px, min(8.6vw, 5.4vh), 54px); line-height: 1.08; letter-spacing: -0.035em; }
+.recap-art { position: relative; display: block; flex: none; aspect-ratio: 1; overflow: hidden; border-radius: 18%; background: linear-gradient(140deg, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0.08)); }
+.recap-art img { width: 100%; height: 100%; object-fit: cover; }
+.recap-art.is-round { border-radius: 50%; display: flex; align-items: center; justify-content: center; }
+
+/* the shell */
+.recap-shell { display: block; aspect-ratio: 1; color: rgba(255, 255, 255, 0.13); }
+.recap-shell.at-corner { position: absolute; width: 118vmin; right: -34vmin; top: -30vmin; }
+.recap-shell.at-side { position: absolute; width: 96vmin; right: -38vmin; bottom: -30vmin; }
+.recap-shell.is-mirrored { bottom: auto; top: -30vmin; --from: 360deg; --to: 0deg; }
+
+/* 1: the year, and the snail on its way */
+.recap-body.is-intro { padding-bottom: calc(var(--bottom) + 12vh); }
+.recap-year { display: flex; margin: 0.02em 0 0.06em -0.045em; font-weight: 800; font-size: min(46vh, calc((100vw - 2 * var(--side)) / 2.32)); line-height: 0.86; letter-spacing: -0.065em; }
+.recap-snail { position: absolute; left: 0; bottom: calc(env(safe-area-inset-bottom, 0px) + 7vh); display: flex; align-items: flex-end; animation: recap-crawl 9s linear both; }
+.recap-snail img { width: clamp(64px, 11vmin, 108px); height: auto; }
+.recap-trail { position: absolute; right: calc(100% - 14px); bottom: 0; width: 100vw; height: 5px; border-radius: 3px; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.75)); }
+@keyframes recap-crawl { from { transform: translateX(-14vw); } to { transform: translateX(78vw); } }
+.recap.is-calm .recap-snail { transform: translateX(var(--side)); }
+
+/* 2: the clock */
+.recap-dial { position: absolute; width: 128vmin; aspect-ratio: 1; right: -56vmin; top: 50%; margin-top: -64vmin; color: rgba(255, 255, 255, 0.24); }
+.recap-dial svg { position: absolute; inset: 0; width: 100%; height: 100%; animation: recap-turn var(--turn) linear infinite; }
+
+/* 3: a wall of the year's covers */
+.recap-wall { position: absolute; right: -12vmin; top: -26vmin; display: flex; gap: 2.6vmin; rotate: 14deg; opacity: 0.9; }
+.recap-wall-column { display: flex; flex-direction: column; gap: 2.6vmin; animation: recap-wall 46s linear infinite; }
+.recap-wall-column:nth-child(2) { animation-direction: reverse; }
+.recap-wall .recap-art { width: min(33vmin, 30vh); border-radius: 14%; }
+@keyframes recap-wall { to { transform: translateY(calc(-50% - 1.3vmin)); } }
+/* the letters stand on the ground, not on the covers */
+.is-songs::before { content: ""; position: absolute; inset: 0; z-index: 1; background: linear-gradient(to top, #430c23 22%, rgba(67, 12, 35, 0.82) 44%, transparent 76%); }
+.is-songs .recap-body { z-index: 2; }
+
+/* 4, 6, 9: a picture and words */
+.recap-hero { position: relative; flex: none; width: min(66vw, 38vh); }
+.recap-hero > .recap-art { box-shadow: 0 30px 80px rgba(0, 0, 0, 0.45); border-radius: 13%; }
+.recap-hero.is-round > .recap-art { border-radius: 50%; }
+/* the grooves of a record, and the light on them that shows it turning */
+.recap-disc { position: absolute; width: 94%; aspect-ratio: 1; left: 32%; top: 3%; border-radius: 50%; background: conic-gradient(transparent 6%, rgba(255, 255, 255, 0.24) 14%, transparent 22% 56%, rgba(255, 255, 255, 0.24) 64%, transparent 72%), repeating-radial-gradient(#0d0d0d 0 3px, #1f1f1f 4px 5px); }
+.recap-words { container-type: inline-size; width: 100%; display: flex; flex-direction: column; align-items: flex-start; min-width: 0; max-width: 100%; margin-top: clamp(20px, 4vh, 40px); }
+.recap-name { --size: clamp(38px, min(12vw, 8.4vh), 108px); margin-top: 6px; max-width: 100%; font-weight: 800; font-size: var(--size); line-height: 1; letter-spacing: -0.045em; overflow-wrap: anywhere; text-wrap: balance; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; padding-bottom: 0.1em; }
+/* the longest word fits the line; an engine without container units breaks it instead */
+@supports (width: 1cqw) {
+  .recap-name { font-size: max(22px, min(var(--size), calc(100cqw / var(--word, 1)))); }
+}
+.recap-name.is-mid { --size: clamp(31px, min(8.6vw, 6.2vh), 78px); line-height: 1.1; padding-bottom: 0; }
+.recap-name.is-long { --size: clamp(25px, min(6.6vw, 4.6vh), 56px); line-height: 1.14; padding-bottom: 0; }
+.recap-sub { max-width: 100%; margin-top: 4px; font-weight: 500; font-size: clamp(18px, min(5vw, 3vh), 28px); line-height: 1.25; opacity: 0.88; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.recap-ring { position: absolute; inset: -8%; width: 116%; height: 116%; overflow: visible; }
+.recap-ripples i { position: absolute; inset: -8%; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.6); opacity: 0; animation: recap-ripple 4.5s ease-out infinite; }
+.recap-ripples i:nth-child(2) { animation-delay: 1.5s; }
+.recap-ripples i:nth-child(3) { animation-delay: 3s; }
+@keyframes recap-ripple { from { opacity: 0.55; transform: none; } to { opacity: 0; transform: scale(1.75); } }
+.is-artist .recap-hero { width: min(58vw, 32vh); margin-left: 5vw; }
+.is-artist .recap-words { margin-top: clamp(36px, 7vh, 64px); }
+.recap-hero.is-sign { width: min(52vw, 25vh); }
+.recap-sign { width: 100%; color: #fff; }
+
+/* 5, 7: the first place is the largest, every next one a step smaller */
+.recap-list { list-style: none; margin: clamp(18px, 4vh, 40px) 0 0; padding: 0; width: 100%; max-width: 1120px; display: flex; flex-direction: column; gap: clamp(10px, 1.9vh, 20px); }
+.recap-list li { --k: calc(1 - var(--row) * 0.115); display: grid; grid-template-columns: calc(var(--rank) * 1) auto minmax(0, 1fr) auto; --rank: clamp(24px, 4.4vh, 56px); align-items: center; gap: clamp(10px, 1.6vw, 24px); }
+.recap-rank { color: var(--tint); font-weight: 800; font-size: calc(clamp(30px, 6.2vh, 66px) * var(--k)); line-height: 1; letter-spacing: -0.05em; }
+.recap-list .recap-art { width: calc(clamp(64px, 11.4vh, 124px) * var(--k)); }
+.recap-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.recap-row-text b { font-weight: 800; font-size: max(15px, calc(clamp(21px, 3.9vh, 42px) * var(--k))); line-height: 1.12; letter-spacing: -0.03em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recap-row-text > span:not(.recap-track) { font-weight: 500; font-size: clamp(13px, calc(2.4vh * var(--k)), 20px); opacity: 0.84; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recap-row-value { font-weight: 600; font-size: clamp(14px, 2.1vh, 20px); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.recap-row-value b { font-weight: 800; font-size: max(15px, calc(clamp(18px, 3.4vh, 36px) * var(--k))); }
+.recap-track { height: clamp(5px, 1vh, 10px); margin-top: 7px; border-radius: 5px; overflow: hidden; background: rgba(255, 255, 255, 0.2); }
+.recap-track i { display: block; width: calc(var(--share) * 100%); height: 100%; border-radius: 5px; background: #fff; animation: recap-fill 900ms cubic-bezier(0.16, 0.84, 0.3, 1) both; animation-delay: calc(var(--row) * 90ms + 520ms); }
+
+/* 8: the months */
+.recap-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(4px, 1vw, 16px); width: 100%; height: clamp(180px, 40vh, 460px); margin-top: clamp(30px, 7vh, 64px); }
+.recap-month { display: flex; flex-direction: column; min-width: 0; }
+.recap-month-room { flex: 1; min-height: 0; display: flex; align-items: flex-end; }
+.recap-month i { position: relative; display: block; width: 100%; height: max(4px, calc(var(--share) * 100%)); border-radius: clamp(5px, 0.9vw, 14px); background: var(--bar); font-style: normal; animation: recap-rise 620ms cubic-bezier(0.16, 0.84, 0.3, 1) both; animation-delay: calc(var(--i) * 55ms + 220ms); }
+.recap-month i.is-empty { opacity: 0.5; }
+.recap-month.is-best i { background: #fff; }
+.recap-month em { position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); font-style: normal; font-weight: 800; font-size: clamp(13px, 2vh, 19px); white-space: nowrap; }
+.recap-month:first-child em, .recap-month:nth-child(2) em { left: 0; transform: none; }
+.recap-month:last-child em, .recap-month:nth-child(11) em { left: auto; right: 0; transform: none; }
+.recap-month-name { padding-top: 9px; text-align: center; font-weight: 600; font-size: clamp(11px, 1.8vh, 16px); opacity: 0.85; }
+.recap-month.is-best .recap-month-name { opacity: 1; }
+
+/* 9: what the character came from */
+.recap-name.is-character { --size: clamp(42px, min(12.6vw, 9.4vh), 118px); }
+.is-character .recap-text { margin-top: 8px; }
+.recap-table { width: 100%; max-width: 560px; margin: clamp(18px, 3.4vh, 36px) 0 0; font-weight: 500; font-size: clamp(14px, 2.1vh, 19px); }
+.recap-table div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: clamp(5px, 0.9vh, 9px) 14px; margin: 0 -14px; border-radius: 14px; }
+.recap-table dt { opacity: 0.88; }
+.recap-table dd { margin: 0; font-weight: 800; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.recap-table .is-reason { background: #fff; color: #3a0f0a; }
+.recap-table .is-reason dt { opacity: 1; font-weight: 600; }
+
+/* 10: the picture and what to do with it */
+.recap-body.is-card { align-items: center; gap: clamp(14px, 2.4vh, 24px); padding-top: calc(env(safe-area-inset-top, 0px) + 72px); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 18px); }
+.recap-canvas { flex: 0 1 auto; min-height: 0; width: auto; max-width: 100%; height: auto; max-height: 100%; aspect-ratio: 9 / 16; border-radius: 22px; box-shadow: 0 26px 70px rgba(0, 0, 0, 0.45); opacity: 0; transform: translateY(40px) scale(0.96); transition: opacity 600ms ease, transform 700ms cubic-bezier(0.16, 0.84, 0.3, 1); }
+.recap-canvas.is-ready { opacity: 1; transform: none; }
+.recap-actions { flex: none; display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: min(100%, 360px); }
+.recap-actions .recap-title { display: none; }
+.recap-button { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 50px; padding: 0 20px; border-radius: 999px; font-weight: 600; font-size: 16px; color: #fff; background: rgba(4, 34, 28, 0.42); transition: background 120ms ease; }
+.recap-button:hover:not(:disabled) { background: rgba(4, 34, 28, 0.62); }
+.recap-button.is-main { background: #fff; color: #06302a; }
+.recap-button.is-main:hover:not(:disabled) { background: #dffff2; }
+.recap-button.is-quiet { min-height: 40px; background: none; }
+.recap-button.is-quiet:hover { background: rgba(4, 34, 28, 0.3); }
+
+/* too few plays yet */
+.recap-early-snail { width: 96px; margin-bottom: 26px; }
+.is-early .recap-title { max-width: 13em; }
+
+/* a window taller than wide: a song's title takes the whole line, its artist and count share
+   the next one; of the months' names only the first letters fit */
+@media (max-aspect-ratio: 1 / 1) {
+  .recap-list li { grid-template-columns: var(--rank) auto minmax(0, 1fr) auto; gap: 3px 14px; --rank: clamp(20px, 3.4vh, 50px); }
+  .recap-rank, .recap-list .recap-art { grid-row: 1 / span 2; }
+  .recap-list .recap-art { width: calc(clamp(50px, 9.4vh, 116px) * var(--k)); }
+  .recap-row-text { display: contents; }
+  .recap-row-text b { grid-column: 3 / -1; align-self: end; font-size: max(14.5px, calc(clamp(18px, 2.9vh, 40px) * var(--k))); white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .recap-row-text > span { grid-area: 2 / 3; }
+  .recap-row-value { grid-area: 2 / 4; }
+  .recap-row-text > span:not(.recap-track), .recap-row-value { align-self: start; }
+  .recap-row-value, .recap-row-value b { font-size: clamp(14px, 1.9vh, 18px); }
+  .recap-track { margin-top: 0; align-self: center; }
+}
+@media (max-aspect-ratio: 1 / 1) and (max-width: 560px) {
+  .recap-month-name { text-transform: uppercase; }
+  .recap-month-name span { display: none; }
+}
+
+/* a window wider than tall: the picture beside the words */
+@media (min-aspect-ratio: 1 / 1) {
+  .recap-body.is-split { flex-direction: row; justify-content: flex-start; align-items: center; gap: clamp(56px, 12vw, 200px); }
+  .recap-hero { width: min(34vw, 58vh); }
+  .is-artist .recap-hero { width: min(29vw, 50vh); margin-left: 3vw; }
+  .recap-hero.is-sign { width: min(28vw, 48vh); }
+  .recap-words, .is-artist .recap-words { flex: 1; margin-top: 0; }
+  .recap-name { --size: clamp(38px, min(6.6vw, 13vh), 116px); }
+  .recap-name.is-mid { --size: clamp(32px, min(4.8vw, 10vh), 84px); }
+  .recap-name.is-long { --size: clamp(26px, min(3.4vw, 7vh), 58px); }
+  .recap-name.is-character { --size: clamp(42px, min(6.4vw, 13vh), 112px); }
+  .is-songs::before { background: linear-gradient(to right, #430c23 24%, rgba(67, 12, 35, 0.8) 50%, transparent 84%); }
+  .recap-body.is-low { justify-content: center; padding-bottom: var(--bottom); }
+  .recap-wall { right: 0; top: -30vh; }
+  .recap-big { --max: 42vh; }
+  .recap-body.is-card { flex-direction: row; justify-content: center; gap: clamp(40px, 8vw, 130px); }
+  .recap-canvas { height: 100%; flex: none; }
+  .recap-actions .recap-title { display: block; margin-bottom: 18px; }
+  .recap-actions { width: 340px; }
+}
+
+/* a small phone, and a phone on its side: closer to the edges, smaller pictures */
+@media (max-height: 640px) {
+  .recap { --top: calc(env(safe-area-inset-top, 0px) + 66px); --bottom: calc(env(safe-area-inset-bottom, 0px) + 20px); }
+  .recap-hero { width: min(56vw, 29vh); }
+  .recap-hero.is-sign { width: min(44vw, 18vh); }
+  .recap-name { -webkit-line-clamp: 2; }
+  .recap-words { margin-top: 18px; }
+  .recap-facts { margin-top: 16px; }
+  .recap-note { margin-top: 14px; }
+  .is-artist .recap-words { margin-top: 38px; }
+}
+@media (max-height: 480px) and (min-aspect-ratio: 1 / 1) {
+  .recap { --top: calc(env(safe-area-inset-top, 0px) + 30px); --bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); --side: clamp(24px, 8vw, 128px); }
+  .recap-big { --max: 34vh; }
+  .recap-text { margin-top: 10px; }
+  .recap-hero, .is-artist .recap-hero { width: 54vh; }
+  .recap-hero.is-sign { width: 44vh; }
+  .recap-words, .is-artist .recap-words { margin-top: 0; }
+  .recap-list { gap: 6px; margin-top: 12px; }
+  .recap-list .recap-art { width: calc(60px * var(--k)); }
+  .recap-months { margin-top: 34px; height: 38vh; }
+  .recap-body.is-intro { padding-bottom: calc(var(--bottom) + 16vh); }
+}
+
+/* holding, a pause or a hidden window: everything stands where it is */
+.recap.is-still *, .recap.is-still *::before { animation-play-state: paused !important; }
+/* «Экономия памяти», or the system asks for less motion: every screen is simply there */
+.recap.is-calm *, .recap.is-calm *::before { animation: none !important; transition: none !important; }
+
+html.is-phone .recap-card-open { grid-template-columns: auto minmax(0, 1fr); padding: 22px 54px 22px 20px; gap: 14px 16px; min-height: 0; }
+html.is-phone .recap-card-snail { width: 58px; }
+html.is-phone .recap-card-go { grid-column: 1 / -1; justify-self: start; }

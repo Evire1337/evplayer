@@ -21,6 +21,18 @@ export const EN_PATTERNS: Pattern[] = [
   [/^у вас (.+)$/, (m, piece) => `you have ${piece(m[1])}`],
   [/^вы: (.+)$/, (m) => `you: ${m[1]}`],
   [/^Умный · (.+)$/, (m, piece) => `Smart · ${piece(m[1])}`],
+  // «Итоги года»
+  [/^Ваш (\d{4})$/, (m) => `Your ${m[1]}`],
+  [/^Ваш (\d{4}) в EvPlayer$/, (m) => `Your ${m[1]} in EvPlayer`],
+  [/^Вот и весь (\d{4})$/, (m) => `That was ${m[1]}`],
+  [/^Плейлист „Мой (\d{4})“$/, (m) => `Playlist "My ${m[1]}"`],
+  [/^EvPlayer считает с (.+)$/, (m) => `EvPlayer has been counting since ${m[1]}`],
+  [/^впервые — (.+)$/, (m) => `first heard on ${m[1]}`],
+  [/^это (.+) без остановки$/, (m, piece) => `that is ${piece(m[1])} non-stop`],
+  [/^(\d+)\sсут(?:ки|ок) и (.+)$/, (m, piece) => `${count(m[1], "day", "days")} and ${piece(m[2])}`],
+  [/^(\d+)\sсут(?:ки|ок)$/, (m) => count(m[1], "day", "days")],
+  [/^(\d+)\sчас(?:а|ов)?$/, (m) => count(m[1], "hour", "hours")],
+  [/^(\d+) д(?:ень|ня|ней)$/, (m) => count(m[1], "day", "days")],
   // units
   [/^(\d+) с$/, (m) => `${m[1]} s`],
   [/^(\d+) мин$/, (m) => `${m[1]} min`],

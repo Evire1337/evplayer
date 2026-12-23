@@ -23,6 +23,8 @@ import SmartCover from "@/stats/SmartCover";
 import { sourceKey, type PlaySource } from "@/stats/playSource";
 import type { SmartPlaylistKind } from "@/stats/listeningStats";
 import { IconDisc, IconFolder } from "@/ui/components/Icons";
+import RecapCard from "@/recap/RecapCard";
+import { openRecap } from "@/recap/store";
 import { songs } from "./LibraryPage";
 
 function greeting(date = new Date()): string {
@@ -190,6 +192,7 @@ function Tops({ version }: { version: number }) {
     <section className="row tops">
       <div className="row-head">
         <h2 className="row-title">Ваш топ-10</h2>
+        <button type="button" className="btn ghost recap-open" onClick={() => openRecap()}><IconSparkle size={16} /> Итоги года</button>
         <Segmented
           label="Период"
           value={range}
@@ -314,6 +317,7 @@ export default function HomePage() {
           </span>
         )}
       </header>
+      <RecapCard />
       <Recent />
       <ForYou />
       <SmartRow version={version} />

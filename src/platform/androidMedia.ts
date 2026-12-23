@@ -10,6 +10,8 @@ interface AndroidBridge {
   keepsRunning?(): boolean;
   askToKeepRunning?(): void;
   installUpdate?(url: string): void;
+  /** "" when the picture is in the gallery, else what went wrong */
+  savePicture?(name: string, base64: string): string;
 }
 
 declare global {
@@ -41,6 +43,24 @@ export function phoneKeepsRunning(): boolean | null {
 
 export function askPhoneToKeepRunning(): void {
   window.EvPlayerAndroid?.askToKeepRunning?.();
+}
+
+/**
+ * Puts a PNG into the phone's gallery (Pictures/EvPlayer); false when this is not a phone.
+ * Throws the reason, in words, when Android did not take it.
+ */
+export async function savePhonePicture(name: string, png: Blob): Promise<boolean> {
+  const bridge = typeof window !== "undefined" ? window.EvPlayerAndroid : undefined;
+  if (!bridge?.savePicture) return false;
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error ?? new Error("FileReader"));
+    reader.readAsDataURL(png);
+  });
+  const problem = bridge.savePicture(name, dataUrl.slice(dataUrl.indexOf(",") + 1));
+  if (problem) throw new Error(problem);
+  return true;
 }
 
 export function onPhoneCommand(cb: (action: string, value?: number) => void): () => void {
