@@ -85,6 +85,11 @@ thread_local! {
     static OFFSET: std::cell::RefCell<Option<(String, f64)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// the page was opened: a text that could not be loaded is looked for again
+pub fn retry_lyrics() {
+    LYRICS.with(|l| l.borrow_mut().retry_if(std::time::Duration::ZERO, |r| r.is_err()));
+}
+
 fn find_lyrics(t: &crate::model::Track) -> Result<Option<Arc<Lyrics>>, String> {
     lyrics::find(t).map(|l| l.map(Arc::new))
 }

@@ -94,6 +94,50 @@ pub fn final_index(from: usize, over: usize, before: bool) -> usize {
 }
 
 impl Pages {
+    /// the page was left: what belongs to it alone is forgotten
+    pub fn left(&mut self) {
+        self.playlist_filter.clear();
+        self.files_filter.clear();
+        self.offline_menu = false;
+        self.playlist_menu = false;
+        self.sort_menu = false;
+        self.keys_query.clear();
+        self.keys_listening = None;
+        self.eq_menu = None;
+        self.eq_dialog = None;
+        self.drag = None;
+    }
+
+    /// a page was opened: what failed to load on it before is asked for again
+    pub fn opened(&mut self, page: &Page) {
+        match page {
+            Page::Home => self.home.opened(),
+            Page::Search => self.search.opened(),
+            Page::Now => now::retry_lyrics(),
+            Page::Artist(_) => self.artist.opened(),
+            Page::Collection(_) => self.collection.opened(),
+            _ => {}
+        }
+    }
+
+    /// Out of sight a while: the lists and what was loaded go, to give their memory back. What
+    /// the person set stays, so the window comes back as it was left: the search, the tab of
+    /// the settings, the period of the top, the filters, what was typed in the session's dialog.
+    pub fn asleep(self) -> Self {
+        Self {
+            search: self.search,
+            settings_tab: self.settings_tab,
+            home: self.home.asleep(),
+            playlist_filter: self.playlist_filter,
+            files_filter: self.files_filter,
+            show_queue: self.show_queue,
+            keys_scope: self.keys_scope,
+            // the picture of the QR code was on the video card
+            jam: jam::JamUi { qr: None, ..self.jam },
+            ..Default::default()
+        }
+    }
+
     /// One row of a list that can be reordered, after it was laid out: a drag starts on it,
     /// the pointer over it marks where the row would land, and the accent line shows it
     /// (2 px, 8 in from the sides, as .drop-before / .drop-after).
@@ -132,6 +176,18 @@ impl Pages {
     }
 }
 
+/// whether a press on a song's row starts it (every list asks here): the first click, or with
+/// "Запуск двойным кликом" the second one. Without it the second click of a double click does
+/// nothing: it would pause the song the first has just started.
+pub fn row_plays(out: &widgets::RowOut) -> bool {
+    let by_double = state::get().settings.read().unwrap().double_click_to_play;
+    plays_on(by_double, out.clicked, out.double || out.response.triple_clicked())
+}
+
+fn plays_on(by_double: bool, clicked: bool, again: bool) -> bool {
+    if by_double { again } else { clicked && !again }
+}
+
 impl App {
     /// a list of songs; pressing one plays the list from it
     /// `dated`: the notes are the dates songs were added, in their own column
@@ -153,16 +209,12 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn track_list_full(&mut self, ui: &mut Ui, tracks: &[Track], source: Option<PlaySource>, playlist: Option<(&str, &[String])>, extra: &dyn Fn(usize) -> Option<String>, dated: bool, badge: bool, reorder: bool) -> Option<(usize, usize)> {
         let current = self.view.current().map(|t| t.id.clone());
-        // the current row shows pause over its cover while it plays
-        let playing = self.view.status == crate::player::Status::Playing;
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("evplayer-playing"), playing));
-        let double = state::get().settings.read().unwrap().double_click_to_play;
         let lib_likes: std::collections::HashSet<String> = state::get().library.read().unwrap().likes.iter().map(|l| l.track.id.clone()).collect();
         self.mark_kept();
         // only the rows on screen are laid out: a playlist of thousands costs as much as a short one
         let row_h = 62.0 + ui.spacing().item_spacing.y;
         widgets::set_row_drag(reorder);
-        egui::ScrollArea::vertical().id_salt("tracks").auto_shrink([false, false]).show_rows(ui, row_h - ui.spacing().item_spacing.y, tracks.len(), |ui, range| {
+        egui::ScrollArea::vertical().id_salt(("tracks", &self.page)).auto_shrink([false, false]).show_rows(ui, row_h - ui.spacing().item_spacing.y, tracks.len(), |ui, range| {
             for i in range {
                 let t = &tracks[i];
                 let e = extra(i);
@@ -170,7 +222,7 @@ impl App {
                 if reorder {
                     self.pages.reorder_row(ui, "tracks", i, &out.response);
                 }
-                if (out.clicked && !double) || out.double {
+                if row_plays(&out) {
                     self.play_list(tracks, i, source.clone());
                 }
                 if out.like {
@@ -924,13 +976,18 @@ impl App {
 
 /// what a page loads from a service, kept per page
 pub struct Loaded<T> {
-    pub key: String,
-    pub load: Load<T>,
+    /// what the answer is for; empty: nothing asked yet, or to be asked again
+    key: String,
+    load: Load<T>,
+    /// the answer before the one being waited for (`keeping`)
+    before: Option<T>,
+    /// when the answer came
+    at: Option<std::time::Instant>,
 }
 
 impl<T> Default for Loaded<T> {
     fn default() -> Self {
-        Self { key: String::new(), load: Load::Idle }
+        Self { key: String::new(), load: Load::Idle, before: None, at: None }
     }
 }
 
@@ -938,13 +995,57 @@ impl<T: Send + 'static> Loaded<T> {
     /// load for `key` (again when the key changed); the answer when it is in
     pub fn get(&mut self, key: &str, f: impl FnOnce() -> T + Send + 'static) -> Option<&T> {
         if self.key != key {
-            self.key = key.to_string();
-            self.load = Load::start(f);
+            self.begin(key, f);
         }
-        self.load.poll();
+        self.before = None;
+        self.poll();
         self.load.ready()
     }
+
+    /// The same for a row whose answer only grows old (recommendations): the last answer stays
+    /// on screen until the new one is in, so a song that starts or a like does not blank it.
+    pub fn keeping(&mut self, key: &str, f: impl FnOnce() -> T + Send + 'static) -> Option<&T> {
+        if self.key != key {
+            if let Load::Ready(v) = std::mem::replace(&mut self.load, Load::Idle) {
+                self.before = Some(v);
+            }
+            self.begin(key, f);
+        }
+        self.poll();
+        if self.load.ready().is_some() {
+            self.before = None;
+        }
+        self.load.ready().or(self.before.as_ref())
+    }
+
+    fn begin(&mut self, key: &str, f: impl FnOnce() -> T + Send + 'static) {
+        self.key = key.to_string();
+        self.at = None;
+        self.load = Load::start(f);
+    }
+
+    fn poll(&mut self) {
+        if !self.load.poll() && self.at.is_none() {
+            self.at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// an answer that is no good (no network at that moment) and at least `age` old is asked
+    /// for again the next time the page wants it; how long until then, when it is too fresh
+    pub fn retry_if(&mut self, age: std::time::Duration, bad: impl FnOnce(&T) -> bool) -> Option<std::time::Duration> {
+        if !self.load.ready().is_some_and(bad) {
+            return None;
+        }
+        let left = age.saturating_sub(self.at.map(|t| t.elapsed()).unwrap_or(age));
+        if left.is_zero() {
+            self.key.clear();
+        }
+        Some(left)
+    }
 }
+
+/// a row that came back empty is looked for again when the page is opened after this long
+pub const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[allow(dead_code)]
 fn _unused(_: Rect) {}
@@ -1016,7 +1117,63 @@ fn stats_bars(ui: &mut Ui, s: &crate::stats::TrackSummary, range: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::final_index;
+    use super::*;
+    use std::time::Duration;
+
+    /// waits for the answer being loaded
+    fn wait(l: &mut Loaded<u32>) {
+        for _ in 0..500 {
+            l.poll();
+            if l.load.ready().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("no answer");
+    }
+
+    #[test]
+    fn a_page_shows_only_its_own_answer_and_a_row_keeps_the_last() {
+        let slow = |v: u32| move || {
+            std::thread::sleep(Duration::from_millis(30));
+            v
+        };
+        let mut l = Loaded::default();
+        assert_eq!(l.get("a", slow(1)), None);
+        wait(&mut l);
+        assert_eq!(l.get("a", slow(9)), Some(&1));
+        assert_eq!(l.get("b", slow(2)), None, "another page's data never shows");
+        wait(&mut l);
+        assert_eq!(l.keeping("c", slow(3)), Some(&2), "the last row stays meanwhile");
+        assert_eq!(l.keeping("d", slow(4)), Some(&2), "also when the key changes twice");
+        wait(&mut l);
+        assert_eq!(l.keeping("d", slow(9)), Some(&4));
+        assert_eq!(l.before, None);
+    }
+
+    #[test]
+    fn a_failed_answer_is_asked_for_again() {
+        let mut l = Loaded::default();
+        l.get("a", || 0);
+        wait(&mut l);
+        assert_eq!(l.retry_if(Duration::ZERO, |v| *v > 0), None, "a good answer stays");
+        assert!(l.retry_if(Duration::from_secs(60), |v| *v == 0).is_some_and(|left| left > Duration::from_secs(50)));
+        assert_eq!(l.get("a", || 1), Some(&0), "too fresh to ask again");
+        assert_eq!(l.retry_if(Duration::ZERO, |v| *v == 0), Some(Duration::ZERO));
+        assert_eq!(l.keeping("a", || 1), Some(&0));
+        wait(&mut l);
+        assert_eq!(l.get("a", || 9), Some(&1));
+    }
+
+    #[test]
+    fn a_double_click_starts_a_song_once() {
+        // (clicked, the second or third click) as egui reports a double click
+        let presses = [(true, false), (true, true)];
+        let starts = |by_double| presses.iter().filter(|p| plays_on(by_double, p.0, p.1)).count();
+        assert_eq!((starts(false), starts(true)), (1, 1));
+        assert!(plays_on(false, true, false));
+        assert!(!plays_on(true, true, false), "a single click only selects");
+    }
 
     #[test]
     fn places_the_item_before_or_after_the_row_it_was_dropped_on() {

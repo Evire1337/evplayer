@@ -3,13 +3,13 @@
 //! recommendations from what you play and like, "Собрано для вас", "Ваш топ-10" with "Ваши
 //! топ-исполнители" beside it, "Новое у ваших исполнителей" and what is trending on SoundCloud.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Ui};
 
 use super::covers::{self, hsl};
-use super::Loaded;
+use super::{Loaded, RETRY_AFTER};
 use crate::app::{App, Page};
 use crate::model::Track;
 use crate::state;
@@ -18,11 +18,25 @@ use crate::ui::widgets;
 
 #[derive(Default)]
 pub struct HomeState {
-    for_you: Loaded<(Vec<Track>, Vec<(Track, Vec<Track>)>)>,
-    trending: Loaded<Result<Vec<Track>, String>>,
-    new_from: Loaded<Vec<Track>>,
+    for_you: Loaded<Arc<ForYou>>,
+    trending: Loaded<Result<Arc<Vec<Track>>, String>>,
+    new_from: Loaded<Arc<Vec<Track>>>,
     /// "Ваш топ-10": week, month, all time
     pub top_range: usize,
+}
+
+impl HomeState {
+    /// rows that came back empty or not at all (no network at that moment) are looked for again
+    pub fn opened(&mut self) {
+        self.for_you.retry_if(RETRY_AFTER, |r| r.mix.is_empty());
+        self.new_from.retry_if(RETRY_AFTER, |r| r.is_empty());
+        self.trending.retry_if(RETRY_AFTER, |r| r.is_err());
+    }
+
+    /// the window sleeps: the rows go, the period chosen for the top stays
+    pub fn asleep(self) -> Self {
+        Self { top_range: self.top_range, ..Default::default() }
+    }
 }
 
 fn greeting() -> &'static str {
@@ -37,7 +51,20 @@ fn greeting() -> &'static str {
 }
 
 /// SoundCloud's charts change slowly: kept for the run instead of asked every visit (chartCache)
-static CHART: Mutex<Option<Vec<Track>>> = Mutex::new(None);
+static CHART: Mutex<Option<Arc<Vec<Track>>>> = Mutex::new(None);
+
+/// "Очистить кэш": the answers of the services kept here go too
+pub fn forget_answers() {
+    *CHART.lock().unwrap() = None;
+    *NEW_FROM.lock().unwrap() = None;
+}
+
+/// what "Рекомендации для вас" shows: the mix, and "Похоже на «…»" with its songs
+#[derive(Default)]
+struct ForYou {
+    mix: Vec<Track>,
+    because: Vec<(Track, Vec<Track>)>,
+}
 
 impl App {
     pub fn home(&mut self, ui: &mut Ui) {
@@ -73,7 +100,15 @@ impl App {
         let cached = CHART.lock().unwrap().clone();
         let data = match cached {
             Some(list) => Some(Ok(list)),
-            None => self.pages.home.trending.get("trending", || crate::services::soundcloud::charts()).cloned(),
+            None => {
+                let row = &mut self.pages.home.trending;
+                // SoundCloud did not answer: asked again after a while, also on an open page;
+                // the line saying so stays until then
+                if let Some(left) = row.retry_if(RETRY_AFTER, |r| r.is_err()) {
+                    ui.ctx().request_repaint_after(left);
+                }
+                row.keeping("trending", || crate::services::soundcloud::charts().map(Arc::new)).cloned()
+            }
         };
         if let Some(Ok(list)) = &data {
             if list.is_empty() {
@@ -181,18 +216,18 @@ impl App {
         }
         let key = seeds.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join("|");
         let resolver = self.resolver.clone();
-        let data = self.pages.home.for_you.get(&key, move || recommendations(&resolver, &seeds)).cloned();
+        let data = self.pages.home.for_you.keeping(&key, move || Arc::new(recommendations(&resolver, &seeds))).cloned();
         // nothing found: the row is not shown at all, as on the page
-        if matches!(&data, Some((mix, _)) if mix.is_empty()) {
+        if data.as_ref().is_some_and(|d| d.mix.is_empty()) {
             return;
         }
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::i18n::t("Рекомендации для вас")).font(theme::heavy(19.0)).color(INK));
-            if let Some((mix, _)) = &data {
+            if let Some(d) = &data {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(8.0);
                     if widgets::btn(ui, Some("radio"), "Слушать подборку", false).clicked() {
-                        self.player.play_queue(mix.clone(), 0, None);
+                        self.player.play_queue(d.mix.clone(), 0, None);
                     }
                 });
             }
@@ -201,12 +236,9 @@ impl App {
         ui.add_space(6.0);
         match data {
             None => App::loading(ui),
-            Some((mix, because)) => {
-                self.card_row(ui, "foryou", &mix);
-                for (seed, list) in because.iter() {
-                    if list.is_empty() {
-                        continue;
-                    }
+            Some(d) => {
+                self.card_row(ui, "foryou", &d.mix);
+                for (seed, list) in &d.because {
                     widgets::section(ui, &format!("Похоже на «{}»", seed.title));
                     self.card_row(ui, &format!("because-{}", seed.id), list);
                 }
@@ -222,7 +254,7 @@ impl App {
             return;
         }
         let key = likes.len().to_string();
-        let Some(tracks) = self.pages.home.new_from.get(&key, move || new_from_artists(&likes)).cloned() else { return };
+        let Some(tracks) = self.pages.home.new_from.keeping(&key, move || Arc::new(new_from_artists(&likes))).cloned() else { return };
         if tracks.is_empty() {
             return;
         }
@@ -336,7 +368,7 @@ impl App {
                 let liked = app.is_liked(&t.id);
                 let note = crate::i18n::t(&plays_word(*n));
                 let out = widgets::track_row(ui, &mut app.images, t, current.as_deref() == Some(t.id.as_str()), liked, Some(&note), Some(i + 1));
-                if out.clicked || out.double {
+                if super::row_plays(&out) {
                     app.play_list(&tracks, i, None);
                 }
                 if out.like {
@@ -463,14 +495,26 @@ fn new_from_artists(likes: &[Track]) -> Vec<Track> {
             }
         }
     }
-    if !state::get().settings.read().unwrap().no_service_cache {
+    // nothing at all is more often no network than no new songs: not kept
+    if !out.is_empty() && !state::get().settings.read().unwrap().no_service_cache {
         *NEW_FROM.lock().unwrap() = Some((key, Instant::now(), out.clone()));
     }
     out
 }
 
-/// a mix of songs similar to the seeds, and a row per seed
-fn recommendations(r: &crate::player::resolve::Resolver, seeds: &[Track]) -> (Vec<Track>, Vec<(Track, Vec<Track>)>) {
+/// "Похоже на «…»" for the first two seeds, as recommendations.ts has it: without the songs
+/// already at the start of the mix, fourteen at most, and no row for fewer than four
+fn because(rows: Vec<(Track, Vec<Track>)>, mix: &[Track]) -> Vec<(Track, Vec<Track>)> {
+    let used: std::collections::HashSet<&str> = mix.iter().take(12).map(|t| t.id.as_str()).collect();
+    rows.into_iter()
+        .take(2)
+        .map(|(seed, list)| (seed, list.into_iter().filter(|t| !used.contains(t.id.as_str())).take(14).collect::<Vec<_>>()))
+        .filter(|(_, list)| list.len() >= 4)
+        .collect()
+}
+
+/// a mix of songs similar to the seeds, and rows for the first of them
+fn recommendations(r: &crate::player::resolve::Resolver, seeds: &[Track]) -> ForYou {
     use crate::player::resolve::Resolve;
     let st = state::get();
     let mut exclude: std::collections::HashSet<String> = st.library.read().unwrap().likes.iter().map(|l| l.track.id.clone()).collect();
@@ -494,7 +538,8 @@ fn recommendations(r: &crate::player::resolve::Resolver, seeds: &[Track]) -> (Ve
         }
     }
     mix.truncate(30);
-    (mix, rows)
+    let because = because(rows, &mix);
+    ForYou { mix, because }
 }
 
 #[cfg(test)]
@@ -504,6 +549,19 @@ mod tests {
 
     fn song(id: &str, artists: &[&str]) -> Track {
         Track { id: id.into(), artists: artists.iter().map(|a| Artist { id: a.to_string(), name: a.to_string() }).collect(), ..Default::default() }
+    }
+
+    #[test]
+    fn two_rows_of_similar_songs_without_what_the_mix_starts_with() {
+        let list = |p: &str, n: usize| (0..n).map(|i| song(&format!("{p}{i}"), &[])).collect::<Vec<_>>();
+        let mix = list("a", 3);
+        let rows = vec![(song("s1", &[]), list("a", 20)), (song("s2", &[]), list("b", 3)), (song("s3", &[]), list("c", 20))];
+        let out = because(rows, &mix);
+        // the second has too few songs, and the third is past the two
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0.id, "s1");
+        assert_eq!(out[0].1.len(), 14);
+        assert_eq!(out[0].1[0].id, "a3");
     }
 
     #[test]

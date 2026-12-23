@@ -102,13 +102,14 @@ fn mix<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
     out
 }
 
-fn collections(q: &str, sc: bool, yt: bool, kind: CollectionKind) -> Vec<CollectionSummary> {
+/// albums or playlists of the services asked, and those that did not answer
+fn collections(q: &str, sc: bool, yt: bool, kind: CollectionKind) -> (Vec<CollectionSummary>, Vec<&'static str>) {
     std::thread::scope(|s| {
-        let a = s.spawn(|| if sc { soundcloud::search_collections(q, kind).unwrap_or_default() } else { vec![] });
-        let b = s.spawn(|| if yt { youtube::search_collections(q, kind).unwrap_or_default() } else { vec![] });
-        let scl = a.join().unwrap_or_default();
-        let ytl = b.join().unwrap_or_default();
-        mix(&ytl, &scl)
+        let a = s.spawn(|| if sc { soundcloud::search_collections(q, kind).ok() } else { Some(vec![]) });
+        let b = s.spawn(|| if yt { youtube::search_collections(q, kind).ok() } else { Some(vec![]) });
+        let (scl, ytl) = (a.join().ok().flatten(), b.join().ok().flatten());
+        let failed = [(scl.is_none(), "SoundCloud"), (ytl.is_none(), "YouTube Music")].into_iter().filter(|f| f.0).map(|f| f.1).collect();
+        (mix(&ytl.unwrap_or_default(), &scl.unwrap_or_default()), failed)
     })
 }
 
@@ -117,7 +118,8 @@ fn search(q: String, source: usize, kind: usize) -> Results {
     let (sc, yt) = (source != 2, source != 1);
     let mut r = Results::default();
     if kind == 3 || kind == 4 {
-        let list = collections(&q, sc, yt, if kind == 3 { CollectionKind::Album } else { CollectionKind::Playlist });
+        let (list, failed) = collections(&q, sc, yt, if kind == 3 { CollectionKind::Album } else { CollectionKind::Playlist });
+        r.failed = failed;
         if kind == 3 {
             r.albums = list;
         } else {
@@ -128,7 +130,7 @@ fn search(q: String, source: usize, kind: usize) -> Results {
     std::thread::scope(|s| {
         let a = s.spawn(|| if sc { Some(soundcloud::search(&q)) } else { None });
         let b = s.spawn(|| if yt { Some(youtube::search(&q)) } else { None });
-        let albums = s.spawn(|| if kind == 0 { collections(&q, sc, yt, CollectionKind::Album) } else { vec![] });
+        let albums = s.spawn(|| if kind == 0 { collections(&q, sc, yt, CollectionKind::Album).0 } else { vec![] });
         let (sct, sca) = match a.join().ok().flatten() {
             Some(Ok(x)) => x,
             Some(Err(_)) => {
@@ -152,6 +154,20 @@ fn search(q: String, source: usize, kind: usize) -> Results {
     r
 }
 
+impl SearchState {
+    /// The page was opened: the cursor goes into an empty field, once (coming back to results
+    /// it does not, and Esc or a press elsewhere lets the keys go); a service that did not
+    /// answer is asked again.
+    pub fn opened(&mut self) {
+        self.focus = self.query.is_empty();
+        self.retry();
+    }
+
+    fn retry(&mut self) {
+        self.results.retry_if(std::time::Duration::ZERO, |r| !r.failed.is_empty());
+    }
+}
+
 impl App {
     pub fn search(&mut self, ui: &mut Ui) {
         let default_source = match state::get().settings.read().unwrap().default_search_source {
@@ -162,7 +178,7 @@ impl App {
         let source = self.pages.search.source.unwrap_or(default_source);
         ui.add_space(18.0);
         let resp = self.search_box(ui);
-        if std::mem::take(&mut self.pages.search.focus) || self.pages.search.query.is_empty() && !resp.has_focus() && self.pages.search.typed_at.is_none() {
+        if std::mem::take(&mut self.pages.search.focus) {
             resp.request_focus();
         }
         if resp.changed() {
@@ -177,6 +193,7 @@ impl App {
                 self.start_import(q.clone(), None);
             } else {
                 remember(&q);
+                self.pages.search.retry();
             }
         }
         ui.add_space(16.0);
@@ -243,7 +260,7 @@ impl App {
             return;
         };
         let nothing = res.tracks.len() + res.artists.len() + res.albums.len() + res.playlists.len() == 0;
-        egui::ScrollArea::vertical().id_salt("search").auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("search", &key)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 8.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             if !loading {
@@ -282,8 +299,7 @@ impl App {
             if (kind == 0 || kind == 1) && !res.tracks.is_empty() {
                 row_title(ui, "Треки");
                 let current = self.view.current().map(|t| t.id.clone());
-                let playing = self.view.status == crate::player::Status::Playing;
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("evplayer-playing"), playing));
+                self.mark_kept();
                 // .track-list.is-stale: the old results stay, dimmed, while new ones load
                 if loading {
                     ui.set_opacity(0.5);
@@ -292,7 +308,7 @@ impl App {
                     let liked = self.is_liked(&t.id);
                     let out = widgets::track_row_full(ui, &mut self.images, t, current.as_deref() == Some(t.id.as_str()), liked, None, None, false, true);
                     ui.add_space(2.0);
-                    if out.clicked || out.double {
+                    if super::row_plays(&out) {
                         self.play_list(&res.tracks, i, None);
                     }
                     if out.like {

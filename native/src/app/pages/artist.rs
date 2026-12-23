@@ -40,9 +40,21 @@ pub struct ArtistState {
     data: Loaded<Result<ArtistData, String>>,
 }
 
+impl ArtistState {
+    pub fn opened(&mut self) {
+        self.data.retry_if(std::time::Duration::ZERO, |r| r.is_err());
+    }
+}
+
 #[derive(Default)]
 pub struct CollectionState {
     data: Loaded<CollectionData>,
+}
+
+impl CollectionState {
+    pub fn opened(&mut self) {
+        self.data.retry_if(std::time::Duration::ZERO, |c| c.error.is_some());
+    }
 }
 
 /// An artist as the page loads one (loadArtist): from SoundCloud or YouTube Music by id, or, for
@@ -137,7 +149,7 @@ impl App {
                 mine += n;
             }
         }
-        egui::ScrollArea::vertical().id_salt("artist").auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("artist", id)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 8.0);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -206,7 +218,7 @@ impl App {
             let liked = self.is_liked(&t.id);
             let note = notes.get(i).cloned().flatten();
             let out = widgets::track_row_full(ui, &mut self.images, t, current.as_deref() == Some(t.id.as_str()), liked, note.as_deref(), numbered.then_some(i + 1), false, badge);
-            if out.clicked || out.double {
+            if super::row_plays(&out) {
                 self.play_list(tracks, i, None);
             }
             if out.like {
@@ -259,7 +271,6 @@ impl App {
             });
         });
         ui.add_space(12.0);
-        let _ = vec2(0.0, 0.0);
         self.track_list(ui, &c.tracks, Some(source), None, &|_| None, false);
     }
 }

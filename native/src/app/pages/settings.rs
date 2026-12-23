@@ -778,7 +778,12 @@ impl App {
         kit::card(ui, "Очистка", "", None, |ui| {
             kit::row(ui, "Кэш", "Обложки и ответы сервисов — скачаются заново, когда понадобятся", |ui| {
                 if widgets::btn(ui, None, "Очистить", false).clicked() {
-                    let _ = std::fs::remove_dir_all(crate::app::cache_dir().join("covers"));
+                    let covers = crate::app::cache_dir().join("covers");
+                    let _ = std::fs::remove_dir_all(&covers);
+                    // the folder itself is made only at the start: without it no cover would be
+                    // kept again until then
+                    let _ = std::fs::create_dir_all(&covers);
+                    super::home::forget_answers();
                     self.images.release_all();
                     self.pages.data_usage = None;
                     self.toast("Кэш очищен");
