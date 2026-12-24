@@ -849,10 +849,36 @@ pub fn vertical_level(ui: &mut Ui, value: &mut f32) -> Response {
     p.rect_filled(rect, CornerRadius::same(14), Color32::from_rgba_unmultiplied(238, 247, 244, 31));
     let fill_h = rect.height() * *value;
     if fill_h > 0.5 {
+        // the whole shape, seen only up to the level: a low fill drawn by itself has no room for
+        // the rounding and stuck out of the slider's bottom corners
         let filled = Rect::from_min_max(pos2(rect.left(), rect.bottom() - fill_h), rect.max);
-        // rounded at the bottom always, at the top only once it reaches it
-        let top_r = if fill_h > rect.height() - 14.0 { 14 } else { 0 };
-        p.rect_filled(filled, CornerRadius { nw: top_r, ne: top_r, sw: 14, se: 14 }, Color32::from_rgba_unmultiplied(238, 247, 244, 217));
+        p.with_clip_rect(filled.intersect(ui.clip_rect())).rect_filled(rect, CornerRadius::same(14), Color32::from_rgba_unmultiplied(238, 247, 244, 217));
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_low_volume_stays_inside_the_rounded_slider() {
+        let ctx = egui::Context::default();
+        let mut soft = crate::ui::soft::SoftRenderer::new(0);
+        let mut px = vec![0u32; 60 * 170];
+        for mut value in [0.02f32, 0.05, 0.5, 0.97] {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(60.0, 170.0))), ..Default::default() };
+            let mut place = Rect::NOTHING;
+            let mut out = ctx.run_ui(input, |ui| place = vertical_level(ui, &mut value).rect);
+            soft.set_textures(&out.textures_delta);
+            out.textures_delta.clear();
+            soft.render(&ctx.tessellate(out.shapes, 1.0), 1.0, &mut px, 60, 170, true);
+            let at = |x: f32, y: f32| px[y as usize * 60 + x as usize] & 0xff;
+            // the corners of the box are outside the rounding, the middle of the bottom is filled
+            for (x, y) in [(place.left(), place.bottom() - 1.0), (place.right() - 1.0, place.bottom() - 1.0), (place.left(), place.top()), (place.right() - 1.0, place.top())] {
+                assert!(at(x, y) < 20, "{value}: a corner is painted");
+            }
+            assert!(at(place.center().x, place.bottom() - 1.0) > 150, "{value}: the bottom is empty");
+        }
+    }
 }
