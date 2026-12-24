@@ -1,5 +1,5 @@
 //! Мои файлы: songs from this computer (src/pages/FilesPage.tsx). The index, tags and covers
-//! are the library of src-tauri/src/library.rs, the same files the Tauri build keeps, so the
+//! are the library of shared/src/library.rs, the same files the Tauri build keeps, so the
 //! songs added there are here too. Folders are watched (App::watcher): new files show up and
 //! deleted ones go by themselves. The page as the Tauri build draws it: the hero with "Слушать
 //! всё" and the two ways to add, the watched folders, the filter, each file's format, and a

@@ -6,7 +6,7 @@ import { isOpenHost } from "../src/platform/net";
 // What the desktop app's Rust side does for the page, done by the dev server, so the page opened
 // in a plain browser (`pnpm web`, http://localhost:5173, a phone-sized window of the browser)
 // can search and play like the real app:
-//   /__ev/proxy/<encoded url>         requests to the services (src-tauri/src/proxy.rs does this in the app)
+//   /__ev/proxy/<encoded url>         requests to the services (shared/src/proxy.rs does this in the app)
 //   /__ev/media/remote/<encoded url>  a song's stream, with seeking (media_server.rs in the app)
 //   /__ev/client-id                   the SoundCloud client id (services.rs in the app)
 // Only the dev server has it: a release build never contains this file. Only the hosts the app

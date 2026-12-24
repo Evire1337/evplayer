@@ -1,6 +1,7 @@
 import Hls from "hls.js";
 import type { Track } from "@/types";
 import { currentTrack, nextIndex, prevIndex, shuffledQueue, usePlayer } from "./store";
+import { Listen } from "@/services/lastfm";
 import { resolveStream, streamCandidates, type PlayableStream } from "./streams";
 import { mediaStream } from "@/platform/net";
 import { createAudioGraph, type AudioGraph } from "@/audio/graph";
@@ -115,6 +116,7 @@ class PlayerEngine {
   private sourceIds = new Set<string>();
   private lastPos = -1;
   private counted = false;
+  private scrobble = new Listen();
   private radioBusy = false;
   private playWhenExtended = false;
   /** a restored session starts at this position */
@@ -270,6 +272,7 @@ class PlayerEngine {
     }
     this.lastPos = positionMs;
     const track = this.sessionTrack;
+    if (track && playing) this.scrobble.heard(track, this.heardMs, usePlayer.getState().durationMs || track.durationMs);
     if (track && !this.counted && this.heardMs >= HISTORY_AFTER_MS) {
       this.counted = true;
       if (keeps("history")) {
@@ -292,6 +295,7 @@ class PlayerEngine {
     this.heardMs = 0;
     this.lastPos = -1;
     this.counted = false;
+    this.scrobble = new Listen();
   }
 
   // ---- queue ---------------------------------------------------------------------------

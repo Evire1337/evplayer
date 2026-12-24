@@ -27,6 +27,8 @@ pub struct ServicesState {
     pub country: String,
     /// the proxy being typed (None: not touched yet, the saved one is shown)
     pub proxy: Option<String>,
+    /// the person's own Last.fm key and secret, while they type them
+    pub lastfm: (String, String),
     /// a slow step running: its name (buttons wait for it)
     pub busy: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
 }
@@ -196,7 +198,7 @@ impl App {
         let two = w >= 360.0 * 2.0 + 16.0;
         let col = if two { (w - 16.0) / 2.0 } else { w };
         type Card = fn(&mut App, &mut Ui);
-        let cards: [Card; 5] = [App::soundcloud_card, App::youtube_card, App::spotify_card, App::yandex_card, App::other_card];
+        let cards: [Card; 6] = [App::soundcloud_card, App::youtube_card, App::spotify_card, App::yandex_card, App::lastfm_card, App::other_card];
         let rows: Vec<&[Card]> = if two { cards.chunks(2).collect() } else { cards.chunks(1).collect() };
         for row in rows {
             ui.horizontal_top(|ui| {
@@ -647,6 +649,68 @@ impl App {
             }
             kit::note(ui, "Читаются публичные плейлисты и «Мне нравится» (в Яндекс Музыке: Настройки → Приватность → открыть). Пароль не нужен. Отдельный плейлист или альбом можно перенести по ссылке — поле вверху.");
         });
+    }
+
+    /// LastFmCard: what is listened to goes to the person's Last.fm profile
+    fn lastfm_card(&mut self, ui: &mut Ui) {
+        let Some(lastfm) = crate::scrobble::get() else { return };
+        let st = lastfm.status();
+        svc_card(ui, |ui| {
+            head(ui, "L", Color32::from_rgb(0xd5, 0x10, 0x07), "Last.fm", "Прослушанные песни записываются в ваш профиль Last.fm", |ui| {
+                let (tone, text) = if st.name.is_some() { (Tone::Ok, "подключён") } else { (Tone::Off, "не подключён") };
+                kit::pill(ui, tone, text);
+            });
+            if let Some(name) = &st.name {
+                let line = if st.waiting > 0 { format!("{} {}", crate::i18n::t("ждут отправки:"), st.waiting) } else { crate::i18n::t("всё отправлено") };
+                let (profile, out) = account(self, ui, None, None, name, &line, "Выйти");
+                if profile {
+                    crate::dialogs::open_path(std::path::Path::new(&format!("https://www.last.fm/user/{name}")));
+                }
+                if out {
+                    lastfm.sign_out();
+                }
+            } else if st.ready {
+                actions(ui, |ui| {
+                    if kit::btn_if(ui, !st.signing_in, Some(ic::PLUG), if st.signing_in { "Жду вход в браузере…" } else { "Войти" }, true).clicked() {
+                        lastfm.sign_in(|url| crate::dialogs::open_path(std::path::Path::new(url)));
+                    }
+                    if st.signing_in && widgets::btn(ui, None, "Отмена", false).clicked() {
+                        lastfm.sign_out();
+                    }
+                    if !st.built_in && !st.signing_in && widgets::btn(ui, None, "Другой ключ", false).clicked() {
+                        let _ = lastfm.set_keys("", "");
+                    }
+                });
+            } else {
+                kit::note(ui, "Нужен свой ключ: откройте last.fm/api/account/create, впишите любое название и скопируйте сюда API key и Shared secret. Это бесплатно и делается один раз.");
+                let (mut key, mut secret) = self.pages.services.lastfm.clone();
+                if let Some(v) = field(ui, "API key", &key, "", false, None) {
+                    key = v;
+                }
+                if let Some(v) = field(ui, "Shared secret", &secret, "", true, None) {
+                    secret = v;
+                }
+                actions(ui, |ui| {
+                    if widgets::btn(ui, None, "Открыть last.fm", false).clicked() {
+                        crate::dialogs::open_path(std::path::Path::new("https://www.last.fm/api/account/create"));
+                    }
+                    if kit::btn_if(ui, !key.trim().is_empty() && !secret.trim().is_empty(), None, "Сохранить", true).clicked() {
+                        match lastfm.set_keys(&key, &secret) {
+                            Ok(()) => (key, secret) = Default::default(),
+                            Err(e) => self.toast(&e),
+                        }
+                    }
+                });
+                self.pages.services.lastfm = (key, secret);
+            }
+            if let Some(e) = &st.error {
+                kit::error(ui, e);
+            }
+        });
+        // the browser answers on a thread of its own: look again soon
+        if st.signing_in {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
     }
 
     fn other_card(&mut self, ui: &mut Ui) {

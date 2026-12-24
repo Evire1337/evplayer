@@ -27,8 +27,9 @@ symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac
 opusic-sys = "0.7"
 rtrb = "0.3"
 
-# what the shared modules of src-tauri use (offline, library, discord, services, ...)
-tauri = { path = "shim/tauri" }
+# what both builds have in common
+evplayer-shared = { path = "../shared" }
+
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 minisign-verify = "0.3"
@@ -41,8 +42,6 @@ hmac = "0.12"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake", "native-tls"] }
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "gzip", "brotli", "deflate", "json", "blocking", "native-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
-lofty = "0.22"
-notify = "8"
 sha1_smol = "1"
 sha2 = "0.10"
 base64 = "0.22"
@@ -52,22 +51,23 @@ url = "2"
 percent-encoding = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rusty-leveldb = "3"
-log = "0.4"
 tiny_http = "0.12"
 flate2 = "1"
 memmap2 = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Foundation", "Media", "Media_Control", "Foundation", "Storage_Streams", "Win32_System_WinRT", "Win32_UI_Shell"] }
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Com", "Win32_UI_Controls_Dialogs", "Win32_UI_Controls", "Win32_UI_Shell_Common"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_Memory", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_Security", "Win32_System_Com", "Win32_UI_Controls_Dialogs", "Win32_UI_Controls", "Win32_UI_Shell_Common"] }
 
 [build-dependencies]
 # the icon and the version in the program file
 winresource = "0.1"
 
 [profile.release]
-codegen-units = 1
-lto = true
+# "thin" and 16 parts put all processor cores to work: a rebuild takes 2.5 minutes instead of 8
+# ("fat" in one part did it all on one core), the program is as fast and about 2 MB bigger
+codegen-units = 16
+lto = "thin"
 opt-level = 3
 panic = "abort"
 strip = true

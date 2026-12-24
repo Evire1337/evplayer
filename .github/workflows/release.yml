@@ -16,6 +16,12 @@ on:
 permissions:
   contents: write
 
+# Last.fm's key for the program (repository secrets); without them the settings ask each person
+# for a key of their own
+env:
+  EVPLAYER_LASTFM_KEY: ${{ secrets.LASTFM_KEY }}
+  EVPLAYER_LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
+
 jobs:
   draft:
     runs-on: ubuntu-latest
@@ -69,6 +75,9 @@ jobs:
           workspaces: native
       - run: cargo test --locked
         working-directory: native
+      # what both builds share
+      - run: cargo test --locked
+        working-directory: shared
 
   # There is no latest.yml any more: the Electron versions (0.3) would lose their library here,
   # which only the Tauri versions knew how to bring over.

@@ -1,39 +1,11 @@
 //! EvPlayer without a browser engine. The same player as the Tauri build (src-tauri + src/),
 //! written as one Rust program: a window drawn by the video card through Direct3D 11 (egui
 //! lays it out), sound decoded and mixed here and played through WASAPI, the music services
-//! asked directly. The parts of src-tauri that never needed the browser (offline copies,
-//! local files, Discord, the services' sign-ins) are compiled in from there unchanged, so
-//! both builds keep one copy of them.
+//! asked directly. What never needed a page (offline copies, local files, Discord, the
+//! services' sign-ins) is in shared/, used by both builds.
 
-// the shared modules of src-tauri, as they are
-#[path = "../../src-tauri/src/discord.rs"]
-#[allow(dead_code)]
-pub mod discord;
-#[path = "../../src-tauri/src/identity.rs"]
-pub mod identity;
-#[path = "../../src-tauri/src/leftovers.rs"]
-pub mod leftovers;
-#[path = "../../src-tauri/src/library.rs"]
-#[allow(dead_code)]
-pub mod library;
-#[path = "../../src-tauri/src/media_server.rs"]
-#[allow(dead_code)]
-pub mod media_server;
-#[path = "../../src-tauri/src/migrate.rs"]
-#[allow(dead_code)]
-pub mod migrate;
-#[path = "../../src-tauri/src/offline.rs"]
-#[allow(dead_code)]
-pub mod offline;
-#[path = "../../src-tauri/src/proxy.rs"]
-#[allow(dead_code)]
-pub mod proxy;
-#[path = "../../src-tauri/src/services.rs"]
-#[allow(dead_code)]
-pub mod services_shared;
-#[path = "../../src-tauri/src/userproxy.rs"]
-#[allow(dead_code)]
-pub mod userproxy;
+// what both builds have in common (shared/)
+pub use evplayer_shared::{discord, identity, leftovers, library, media_server, migrate, offline, proxy, services as services_shared, userproxy};
 
 pub mod app;
 pub mod audio;
@@ -48,6 +20,7 @@ mod nettest;
 pub mod player;
 pub mod presence;
 pub mod recap;
+pub mod scrobble;
 pub mod services;
 pub mod state;
 pub mod backup;

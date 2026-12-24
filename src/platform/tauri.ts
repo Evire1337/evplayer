@@ -37,6 +37,14 @@ export function createTauriApi(): EvPlayerApi {
     clearCache: () => invoke("clear_cache"),
     setNoCache: (on) => invoke("set_no_cache", { on }),
     openDataFolder: () => invoke("open_data_folder"),
+    lastfm: {
+      status: () => invoke("lastfm_status"),
+      setKeys: (apiKey, secret) => invoke("lastfm_set_keys", { apiKey, secret }),
+      signIn: () => invoke("lastfm_sign_in"),
+      signOut: () => invoke("lastfm_sign_out"),
+      playing: (song) => invoke("lastfm_playing", { song }),
+      heard: (song, agoMs) => invoke("lastfm_heard", { song, agoMs }),
+    },
     proxy: { get: () => invoke("proxy_get"), set: (address) => invoke("proxy_set", { address }) },
     libraryCopy: { save: (json) => invoke("library_copy_save", { data: json }), load: () => invoke("library_copy_load") },
     onPlayerCommand: (cb) => {

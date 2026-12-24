@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use tauri::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
+use http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 
 /// the hosts the app uses; the same list lives in src/platform/net.ts
 const OPEN_HOSTS: &[&str] = &[

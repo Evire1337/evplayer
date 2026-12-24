@@ -19,6 +19,7 @@ import { IconFolder, IconHeart, IconLink, IconListPlus, IconPlug, IconRefresh, I
 import { Card, Pill, SwitchRow, TabHeader } from "./parts";
 import RegionGuardCard from "./RegionGuardCard";
 import ProxyCard from "./ProxyCard";
+import LastFmCard from "./LastFmCard";
 
 function ServiceBadge({ name, color }: { name: string; color: string }) {
   return (
@@ -455,6 +456,7 @@ export default function ServicesTab() {
         <YouTubeCard />
         <SpotifyCard />
         <YandexCard />
+        <LastFmCard />
         <OtherCard />
       </div>
     </>

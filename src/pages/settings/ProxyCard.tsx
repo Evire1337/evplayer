@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { toast } from "@/ui/toasts";
 import { Pill } from "./parts";
 
-// Settings → Services: the user's own proxy (src-tauri/src/userproxy.rs). For places where
+// Settings → Services: the user's own proxy (shared/src/userproxy.rs). For places where
 // the services cannot be reached directly: every connection of the app goes through it.
 export default function ProxyCard() {
   const api = window.evplayer?.proxy;

@@ -144,6 +144,26 @@ export interface OfflineProgress {
 export type AddResult = { added: LocalTrackRecord[]; skipped: number };
 type Off = () => void;
 
+export interface LastFmSong {
+  artist: string;
+  title: string;
+  durationMs: number;
+}
+
+export interface LastFmStatus {
+  /** there is a key to talk to Last.fm with */
+  ready: boolean;
+  /** it came with the build: nothing to fill in */
+  builtIn: boolean;
+  apiKey: string;
+  name: string | null;
+  /** the browser is open and its answer is waited for */
+  signingIn: boolean;
+  /** songs that wait for a connection */
+  waiting: number;
+  error: string | null;
+}
+
 export interface EvPlayerApi {
   version: () => Promise<string>;
   soundcloudClientId: (force?: boolean) => Promise<string>;
@@ -153,6 +173,18 @@ export interface EvPlayerApi {
   setNoCache: (on: boolean) => Promise<void>;
   openDataFolder: () => Promise<void>;
   /** a file copy of likes and playlists, in case the browser storage loses the last changes */
+  /** Last.fm: the sign-in, and the songs played and listened to (shared/src/lastfm.rs) */
+  lastfm: {
+    status: () => Promise<LastFmStatus>;
+    /** the user's own API key and secret, for a build without them; "" forgets them */
+    setKeys: (apiKey: string, secret: string) => Promise<void>;
+    /** opens Last.fm in the browser; status() tells when it has answered */
+    signIn: () => Promise<void>;
+    signOut: () => Promise<void>;
+    playing: (song: LastFmSong) => Promise<void>;
+    /** the song, begun `agoMs` ago, was listened to */
+    heard: (song: LastFmSong, agoMs: number) => Promise<void>;
+  };
   /** the user's own HTTP proxy for every connection; the saved address is used from the next start */
   proxy: { get: () => Promise<string>; set: (address: string) => Promise<void> };
   libraryCopy: { save: (json: string) => Promise<void>; load: () => Promise<string | null> };

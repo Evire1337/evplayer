@@ -221,6 +221,7 @@ impl App {
         apply_language(&st.settings());
         let library = crate::library::Library::new(data_dir.clone());
         let offline = crate::offline::Offline::new(&data_dir);
+        crate::scrobble::init(data_dir.clone());
         let resolver = crate::player::resolve::Resolver::new(library.clone(), offline.clone());
         let player = Player::new(resolver.clone(), || {
             cache::player_changed();

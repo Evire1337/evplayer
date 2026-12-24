@@ -14,7 +14,7 @@ use base64::Engine;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::prelude::{Accessor, ItemKey};
 use serde::{Deserialize, Serialize};
-use tauri::http::{header, HeaderValue, Request, Response, StatusCode};
+use http::{header, HeaderValue, Request, Response, StatusCode};
 
 pub const AUDIO_EXTENSIONS: &[&str] = &["mp3", "flac", "m4a", "mp4", "aac", "ogg", "oga", "opus", "wav", "webm"];
 

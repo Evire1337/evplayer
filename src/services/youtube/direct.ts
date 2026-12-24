@@ -4,7 +4,7 @@ import { mediaStream } from "@/platform/net";
 // YouTube hands out audio addresses to its own apps; asking as those apps (a VR headset
 // app and a visionOS app) gives plain addresses that need no extra decoding. The page
 // cannot set a User-Agent, so it sends it in USER_AGENT_HEADER and the app's proxy
-// (src-tauri/src/proxy.rs) swaps it in. The sound itself is fetched by the app's media
+// (shared/src/proxy.rs) swaps it in. The sound itself is fetched by the app's media
 // server (media_server.rs), which asks googlevideo in small pieces like the apps do.
 
 export const USER_AGENT_HEADER = "x-evplayer-user-agent";

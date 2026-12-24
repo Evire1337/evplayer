@@ -21,7 +21,7 @@ pub fn register(data: &std::path::Path) {
         use std::os::windows::process::CommandExt;
         let icon = data.join("identity.png");
         // without the picture the name still shows
-        let _ = std::fs::write(&icon, include_bytes!("../icons/128x128.png"));
+        let _ = std::fs::write(&icon, include_bytes!("../../src-tauri/icons/128x128.png"));
         let key = format!(r"HKCU\Software\Classes\AppUserModelId\{APP_ID}");
         for (name, value) in [("DisplayName", "EvPlayer".to_string()), ("IconUri", icon.to_string_lossy().to_string())] {
             // CREATE_NO_WINDOW: no console flashes up

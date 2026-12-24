@@ -4,17 +4,7 @@
 //! the same interface the Electron version had.
 
 mod diagnostics;
-mod discord;
-mod identity;
-mod leftovers;
-mod library;
-mod media_server;
 mod memory;
-mod migrate;
-mod offline;
-mod proxy;
-mod services;
-mod userproxy;
 // desktop: tray, mini player window, installer updates; phones get stand-ins
 #[cfg(desktop)]
 mod overlay;
@@ -39,6 +29,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 
+use evplayer_shared::{discord, identity, lastfm, leftovers, library, media_server, migrate, offline, proxy, services, userproxy};
 use library::{AddResult, Library, LocalTrackEdit, LocalTrackRecord, Watcher};
 use offline::{Offline, OfflineEntry};
 use overlay::Overlay;
@@ -51,6 +42,7 @@ pub struct AppState {
     pub library: Arc<Library>,
     pub offline: Arc<Offline>,
     pub watcher: Mutex<Option<Arc<Watcher>>>,
+    pub lastfm: Arc<lastfm::LastFm>,
     pub discord: discord::Discord,
     /// was the main window minimized at the last resize (to notice minimize and restore)
     minimized: Mutex<bool>,
@@ -212,6 +204,41 @@ fn open_data_folder(app: AppHandle, state: tauri::State<'_, AppState>) {
 /// the browser storage, which the system writes to disk with a delay: a program that is
 /// closed, updated or killed right after a change can lose the change. The file is written
 /// at once and is what the page falls back to when the storage turns out older.
+// ---- Last.fm (shared/src/lastfm.rs) ------------------------------------------------------
+
+#[tauri::command]
+fn lastfm_status(state: tauri::State<'_, AppState>) -> lastfm::Status {
+    state.lastfm.status()
+}
+
+#[tauri::command]
+fn lastfm_set_keys(state: tauri::State<'_, AppState>, api_key: String, secret: String) -> Result<(), String> {
+    state.lastfm.set_keys(&api_key, &secret)
+}
+
+/// Last.fm asks in the system browser; the page looks at the status meanwhile
+#[tauri::command]
+fn lastfm_sign_in(app: AppHandle, state: tauri::State<'_, AppState>) {
+    state.lastfm.sign_in(move |url| {
+        let _ = app.opener().open_url(url, None::<&str>);
+    });
+}
+
+#[tauri::command]
+fn lastfm_sign_out(state: tauri::State<'_, AppState>) {
+    state.lastfm.sign_out();
+}
+
+#[tauri::command]
+fn lastfm_playing(state: tauri::State<'_, AppState>, song: lastfm::Song) {
+    state.lastfm.playing(song);
+}
+
+#[tauri::command]
+fn lastfm_heard(state: tauri::State<'_, AppState>, song: lastfm::Song, ago_ms: f64) {
+    state.lastfm.heard(song, std::time::Duration::from_millis(ago_ms.max(0.0) as u64));
+}
+
 /// the proxy address saved for the next start ("" when none)
 #[tauri::command]
 fn proxy_get(state: tauri::State<'_, AppState>) -> String {
@@ -740,6 +767,12 @@ pub fn run() {
             set_no_cache,
             open_data_folder,
             library_copy_save,
+            lastfm_status,
+            lastfm_set_keys,
+            lastfm_sign_in,
+            lastfm_sign_out,
+            lastfm_playing,
+            lastfm_heard,
             proxy_get,
             proxy_set,
             library_copy_load,
@@ -799,6 +832,7 @@ pub fn run() {
             let library = Library::new(dir.clone());
             let offline = Offline::new(&dir);
             app.manage(AppState {
+                lastfm: lastfm::LastFm::new(dir.clone()),
                 data_dir: dir,
                 library: library.clone(),
                 offline: offline.clone(),

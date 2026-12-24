@@ -123,6 +123,8 @@ struct Core {
     heard_ms: f64,
     last_pos: f64,
     counted: bool,
+    /// the same listen for Last.fm
+    scrobble: crate::scrobble::Listen,
     source: Option<PlaySource>,
     source_ids: std::collections::HashSet<String>,
     radio_busy: bool,
@@ -219,6 +221,7 @@ impl Player {
             heard_ms: 0.0,
             last_pos: -1.0,
             counted: false,
+            scrobble: Default::default(),
             source: None,
             source_ids: Default::default(),
             radio_busy: false,
@@ -880,6 +883,7 @@ impl Player {
         c.heard_ms = 0.0;
         c.last_pos = -1.0;
         c.counted = false;
+        c.scrobble = Default::default();
         c.breaks = 0;
         c.broke_at = 0.0;
         if !c.first_track {
@@ -1327,6 +1331,10 @@ impl Core {
             }
         }
         self.last_pos = pos;
+        if let Some(t) = &self.session_track {
+            let length = if self.view.duration_ms > 0.0 { self.view.duration_ms } else { t.duration_ms };
+            self.scrobble.heard(t, self.heard_ms, length);
+        }
         if !self.counted && self.heard_ms >= HISTORY_AFTER_MS {
             self.counted = true;
             let Some(track) = self.view.current().cloned() else { return };

@@ -1,6 +1,6 @@
 // The app talks to music services straight from its page. A browser engine blocks those
 // replies (they are meant for the services' own sites), so requests to the hosts below go
-// through the app's own small proxy (evproxy, in src-tauri/src/proxy.rs) instead. The same
+// through the app's own small proxy (evproxy, in shared/src/proxy.rs) instead. The same
 // list lives there; anything not on it is refused.
 
 const OPEN_HOSTS = [
@@ -61,7 +61,7 @@ function urlOf(input: RequestInfo | URL): string {
 
 declare global {
   interface Window {
-    /** the desktop side's small media server (src-tauri/src/media_server.rs) */
+    /** the desktop side's small media server (shared/src/media_server.rs) */
     __EVPLAYER_MEDIA__?: string;
   }
 }

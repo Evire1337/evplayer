@@ -1,0 +1,40 @@
+[package]
+name = "evplayer-shared"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+publish = false
+description = "What both builds of EvPlayer have in common: the native player for Windows (native/) and the Tauri one for Linux and Android (src-tauri/)."
+
+[dependencies]
+http = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "gzip", "brotli", "deflate", "json", "blocking"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
+lofty = "0.22"
+notify = "8"
+sha1_smol = "1"
+md-5 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+regex = "1"
+url = "2"
+percent-encoding = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rusty-leveldb = "3"
+log = "0.4"
+tiny_http = "0.12"
+
+# the system TLS on desktop (Windows: schannel)
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
+
+# phones: TLS in Rust, so no OpenSSL has to be built for Android
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_System_Pipes", "Win32_System_Threading"] }

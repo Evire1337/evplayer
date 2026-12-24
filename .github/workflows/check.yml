@@ -42,6 +42,9 @@ jobs:
         run: mkdir -p dist && echo '<!doctype html>' > dist/index.html
       - run: cargo test
         working-directory: src-tauri
+      - name: What both builds share
+        run: cargo test --locked
+        working-directory: shared
 
   # the native player (native/) and its installer, to try before a release
   windows:

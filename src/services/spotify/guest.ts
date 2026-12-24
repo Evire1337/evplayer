@@ -3,7 +3,7 @@ import type { NamedTrack } from "@/library/matchTracks";
 // Whole Spotify playlists without signing in. Spotify's own web player reads a playlist
 // with a short-lived "guest" token; the same token works here. The token needs a one-time
 // code (TOTP) whose secret is shipped inside the web player's script, so the script is read
-// first. All requests go through the app's proxy (src/platform/net.ts, src-tauri/src/proxy.rs).
+// first. All requests go through the app's proxy (src/platform/net.ts, shared/src/proxy.rs).
 // This is not an official API: if Spotify changes the player, callers fall back to the embed
 // page (100 songs) or to the official Web API (webApi.ts).
 
