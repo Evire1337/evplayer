@@ -104,6 +104,39 @@ fn net_youtube_seeks_in_both_formats() {
     }
 }
 
+/// how loud real songs are to the volume levelling: both channels mixed into one (as the browser
+/// build measures) against each channel by itself
+#[test]
+#[ignore]
+fn net_songs_measured_in_mono_and_in_stereo() {
+    init();
+    let songs: Vec<_> = ["phonk", "русский рэп", "pop hits", "metal", "edm", "indie rock"].iter().filter_map(|q| soundcloud::search(q).ok()?.0.into_iter().find(|t| !t.preview && t.duration_ms > 90_000.0)).collect();
+    let jobs: Vec<_> = songs.into_iter().map(|t| std::thread::spawn(move || {
+        let s = soundcloud::streams(&t.id).ok()?.iter().find_map(|tr| soundcloud::stream_url(tr).ok())?;
+        let spec = if s.hls { Spec::Hls { url: s.url } } else { Spec::Http { url: s.url, user_agent: None } };
+        let (prod, mut cons) = rtrb::RingBuffer::<Block>::new(RING_BLOCKS);
+        let _dec = Decoder::start(spec, 40_000.0, prod);
+        let (started, mut n, mut mono, mut stereo, mut peak) = (Instant::now(), 0usize, 0f64, 0f64, 0f32);
+        while n < 44_100 * 30 && started.elapsed() < Duration::from_secs(40) {
+            let Ok(b) = cons.pop() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            for f in b.data[..b.len as usize * 2].chunks_exact(2) {
+                mono += ((f[0] + f[1]) as f64 / 2.0).powi(2);
+                stereo += (f[0] as f64).powi(2) / 2.0 + (f[1] as f64).powi(2) / 2.0;
+                peak = peak.max(f[0].abs()).max(f[1].abs());
+            }
+            n += b.len as usize;
+        }
+        let db = |p: f64| 10.0 * (p / n as f64).log10();
+        Some(format!("{:6.1} dB in mono, {:6.1} in stereo, {:4.1} apart, peak {peak:.2}", db(mono), db(stereo), db(stereo) - db(mono)))
+    })).collect();
+    let seen: Vec<String> = jobs.into_iter().filter_map(|j| j.join().ok()?).collect();
+    println!("{}", seen.join("\n"));
+    assert!(!seen.is_empty(), "no song was read");
+}
+
 #[test]
 #[ignore]
 fn net_soundcloud_plays_every_format() {

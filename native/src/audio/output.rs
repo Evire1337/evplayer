@@ -358,7 +358,10 @@ impl Mixer {
             }
             // the knob scales the sound straight, as the page's master gain did
             let g = self.volume * self.run;
-            let (l, r) = (mix[2 * i] * g, mix[2 * i + 1] * g);
+            // What a boost pushes over full scale is cut off here, as the browser did before it
+            // handed the sound to Windows. Left as it was, Windows' own limiter got it and
+            // turned the whole song down: a bass boost made everything quieter.
+            let (l, r) = ((mix[2 * i] * g).clamp(-1.0, 1.0), (mix[2 * i + 1] * g).clamp(-1.0, 1.0));
             peak = peak.max(l.abs()).max(r.abs());
             let o = &mut out[i * channels..(i + 1) * channels];
             if channels == 1 {
@@ -425,6 +428,23 @@ mod tests {
             m.render(&mut out, 2);
         }
         assert!(track.ended.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_boost_never_leaves_more_than_full_scale() {
+        let (mut m, mut cmds, shared) = setup();
+        let (d, _) = deck(1.8, 8);
+        let _ = cmds.push(Cmd::Load(0, d));
+        let _ = cmds.push(Cmd::Play(0, true));
+        let mut out = vec![0f32; 512 * 2];
+        m.render(&mut out, 2);
+        assert_eq!(out[600], 1.0);
+        // turned down by the knob there is room for it: it comes through whole
+        shared.volume.store(0.5f32.to_bits(), Ordering::Relaxed);
+        for _ in 0..3 {
+            m.render(&mut out, 2);
+        }
+        assert!((out[600] - 0.9).abs() < 1e-3, "{}", out[600]);
     }
 
     #[test]

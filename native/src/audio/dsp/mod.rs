@@ -83,7 +83,7 @@ impl Biquad {
     }
 }
 
-/// The page's DynamicsCompressor as "Защита от хрипа" set it: threshold 0 dBFS, ratio 20, hard
+/// The page's DynamicsCompressor as "Защита от хрипа" set it: threshold -1 dBFS, ratio 20, hard
 /// knee, attack 3 ms, release 120 ms, and the browser's 6 ms look-ahead. The gain moves
 /// smoothly and is put on the sound 6 ms late, so a peak is turned down before it arrives.
 /// (It used to cut each sample over the line at once: that is clipping, and with a bass boost
@@ -99,6 +99,11 @@ struct Limiter {
 
 impl Limiter {
     const RATIO: f32 = 20.0;
+    const THRESHOLD_DB: f32 = -1.0;
+    /// The browser's compressor also turns everything up a little, to make up for what it takes
+    /// from the peaks: by 0.6 of what it would take from a full-scale one. Without it the
+    /// native build was half a dB quieter with the protection on
+    const MAKEUP_DB: f32 = 0.6 * -Self::THRESHOLD_DB * (1.0 - 1.0 / Self::RATIO);
     const LOOKAHEAD_MS: f32 = 6.0;
 
     fn new(rate: u32) -> Self {
@@ -111,8 +116,8 @@ impl Limiter {
     #[inline(always)]
     fn run(&mut self, l: f32, r: f32) -> (f32, f32) {
         let peak = l.abs().max(r.abs());
-        // dB over the threshold (0 dBFS), and the reduction a 20:1 ratio asks for
-        let over = if peak > 1.0 { 20.0 * peak.log10() } else { 0.0 };
+        // dB over the threshold, and the reduction a 20:1 ratio asks for
+        let over = if peak > 0.89 { (20.0 * peak.log10() - Self::THRESHOLD_DB).max(0.0) } else { 0.0 };
         let want = over * (1.0 - 1.0 / Self::RATIO);
         let k = if want > self.reduction { self.attack } else { self.release };
         self.reduction += (want - self.reduction) * k;
@@ -142,6 +147,8 @@ pub struct Chain {
     preamp: f32,
     level: f32,
     limiter: Limiter,
+    /// what the limiter adds back, as it is now, linear
+    makeup: f32,
     pitch: pitch::Shifter,
     reverb: reverb::Reverb,
     /// the reverb's level as it is now (it fades out before it is switched off)
@@ -159,6 +166,7 @@ impl Chain {
             preamp: 1.0,
             level: 1.0,
             limiter: Limiter::new(rate),
+            makeup: 1.0,
             pitch: pitch::Shifter::new(),
             reverb: reverb::Reverb::new(rate),
             wet: 0.0,
@@ -222,18 +230,6 @@ impl Chain {
         let p = self.params;
         let frames = buf.len() / 2;
 
-        // the level the player measures for volume levelling (before anything is changed)
-        if let Some(sh) = &self.shared {
-            if p.normalize && frames > 0 {
-                let mut sum = 0.0f64;
-                for s in buf.iter() {
-                    sum += (*s as f64) * (*s as f64);
-                }
-                let ms = (sum / buf.len() as f64) as f32;
-                sh.level_power.store(ms.to_bits(), Ordering::Relaxed);
-            }
-        }
-
         // pitch
         if (p.pitch - 1.0).abs() > 1e-4 || self.pitch.busy() {
             self.pitch.process(buf, p.pitch);
@@ -243,6 +239,16 @@ impl Chain {
         let wet_target = p.reverb.clamp(0.0, 1.0);
         if wet_target > 0.0 || self.wet > 0.0001 {
             self.reverb.process(buf, &mut self.wet, wet_target, frames);
+        }
+
+        // The level the player measures for volume levelling: of both channels mixed into one,
+        // as the browser's meter hears a song. Measured apart, a song with a wide stereo picture
+        // counts as louder than it did there, and was turned down more.
+        if let Some(sh) = &self.shared {
+            if p.normalize && frames > 0 {
+                let sum: f64 = buf.chunks_exact(2).map(|f| ((f[0] + f[1]) as f64 * 0.5).powi(2)).sum();
+                sh.level_power.store(((sum / frames as f64) as f32).to_bits(), Ordering::Relaxed);
+            }
         }
 
         // levelling, preamp, bands, limiter
@@ -256,15 +262,18 @@ impl Chain {
         let any_band = self.bands.iter().any(|b| b.now.gain != 0.0 && !b.now.gain.is_nan());
         let level_k = 1.0 - (-1.0 / (1.2 * self.rate as f32)).exp(); // tau 1.2 s
         let pre_k = 1.0 - (-1.0 / (0.02 * self.rate as f32)).exp();
-        let steady = (self.level - level_target).abs() < 1e-4 && (self.preamp - preamp_target).abs() < 1e-4;
+        let makeup_target = if p.limiter { 10f32.powf(Limiter::MAKEUP_DB / 20.0) } else { 1.0 };
+        let steady = (self.level - level_target).abs() < 1e-4 && (self.preamp - preamp_target).abs() < 1e-4 && (self.makeup - makeup_target).abs() < 1e-4;
         if !any_band && !p.limiter && steady && (level_target - 1.0).abs() < 1e-4 && (preamp_target - 1.0).abs() < 1e-4 {
             self.level = level_target;
             self.preamp = preamp_target;
+            self.makeup = makeup_target;
             return;
         }
         for i in 0..frames {
             self.level += (level_target - self.level) * level_k;
             self.preamp += (preamp_target - self.preamp) * pre_k;
+            self.makeup += (makeup_target - self.makeup) * pre_k;
             let g = self.level * self.preamp;
             let mut l = (buf[2 * i] * g) as f64;
             let mut r = (buf[2 * i + 1] * g) as f64;
@@ -280,8 +289,8 @@ impl Chain {
             if p.limiter {
                 (l, r) = self.limiter.run(l, r);
             }
-            buf[2 * i] = l;
-            buf[2 * i + 1] = r;
+            buf[2 * i] = l * self.makeup;
+            buf[2 * i + 1] = r * self.makeup;
         }
     }
 }
@@ -373,6 +382,75 @@ mod tests {
         println!("two seconds of sound in {:?}", t.elapsed());
     }
 
+    /// a loud, bassy song made of tones and noise, the same on every run (and easy to make again
+    /// in a browser, to compare the two builds)
+    fn loud_song(frames: usize) -> Vec<f32> {
+        let rate = 48_000.0f64;
+        let mut seed = 12345u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            seed as f64 / 2_147_483_648.0 - 1.0
+        };
+        let w = 2.0 * std::f64::consts::PI;
+        (0..frames).flat_map(|i| {
+            let t = i as f64 / rate;
+            let (kick, hat) = ((i % 24_000) as f64 / rate, (i % 12_000) as f64 / rate);
+            let low = (w * 55.0 * kick).sin() * (-kick * 9.0).exp() + 0.5 * (w * 82.4 * t).sin();
+            let hat = 0.25 * (-hat * 40.0).exp();
+            let l = (1.6 * (low + 0.18 * ((w * 220.0 * t).sin() + (w * 330.3 * t).sin()) + hat * noise())).tanh() * 0.98;
+            let r = (1.6 * (low + 0.18 * ((w * 277.2 * t).sin() + (w * 440.7 * t).sin()) + hat * noise())).tanh() * 0.98;
+            [l as f32, r as f32]
+        }).collect()
+    }
+
+    /// the song through the six bands at `gains`: its level in dB from the third second on
+    fn song_level(gains: [f32; 6], preamp_db: f32, limiter: bool) -> (f32, f32) {
+        let mut c = Chain::new(48_000);
+        let mut p = Params { limiter, preamp_db, ..Params::default() };
+        for ((slot, b), g) in p.bands.iter_mut().zip(eq::default_bands()).zip(gains) {
+            *slot = BandParams { kind: b.kind, frequency: b.frequency as f32, gain: g, q: b.q as f32 };
+        }
+        c.params = p;
+        let mut song = loud_song(48_000 * 8);
+        for block in song.chunks_mut(960) {
+            c.process(block, 48_000);
+        }
+        let heard = &song[48_000 * 4..];
+        (20.0 * rms(heard).log10(), heard.iter().fold(0f32, |m, s| m.max(s.abs())))
+    }
+
+    #[test]
+    fn as_loud_as_in_the_browser_build() {
+        let (flat, bass, more) = ([0.0; 6], [6.0, 2.5, 0.0, 0.0, 0.0, 0.0], [12.0, 6.0, 0.0, 0.0, 0.0, 0.0]);
+        // the same song through the page's graph in Chromium (an OfflineAudioContext), dB
+        for (name, gains, preamp, limiter, page) in [
+            ("nothing", flat, 0.0, false, -5.38),
+            ("protection", flat, 0.0, true, -4.92),
+            ("protection, a quiet song", flat, -8.0, true, -12.81),
+            ("bass", bass, 0.0, false, -2.84),
+            ("bass, protection", bass, -5.2, true, -7.48),
+            ("a lot of bass", more, 0.0, false, 0.36),
+            ("a lot of bass, protection", more, -10.0, true, -9.08),
+        ] {
+            let (db, _) = song_level(gains, preamp, limiter);
+            assert!((db - page).abs() < 0.15, "{name}: {db} here, {page} there");
+        }
+    }
+
+    #[test]
+    fn a_song_is_measured_as_the_browser_heard_it() {
+        // the channels against each other cancel out: half as loud a meter reading as the sum
+        let mut c = Chain::new(48_000);
+        let shared = Shared::new();
+        let (_tx, rx) = rtrb::RingBuffer::new(1);
+        c.connect(rx, shared.clone());
+        c.params.normalize = true;
+        c.process(&mut [0.5, 0.5].repeat(480), 48_000);
+        assert!((Shared::f(&shared.level_power) - 0.25).abs() < 1e-6);
+        c.process(&mut [0.5, 0.0].repeat(480), 48_000);
+        assert!((Shared::f(&shared.level_power) - 0.0625).abs() < 1e-3);
+    }
+
     #[test]
     fn the_limiter_turns_loud_sound_down_without_clipping_it() {
         let mut c = Chain::new(48_000);
@@ -387,7 +465,7 @@ mod tests {
             out = b;
         }
         let peak = out.iter().fold(0.0, |m: f32, s| m.max(s.abs()));
-        // 20:1 above 0 dBFS: about a dB over, as the page's compressor leaves it
+        // 20:1 above the threshold: about full scale, as the page's compressor leaves it
         assert!(peak > 0.9 && peak < 1.2, "{peak}");
         // the gain is steady, so the wave keeps its shape: a sine still, not a clipped one
         let rms = (out.iter().map(|s| s * s).sum::<f32>() / out.len() as f32).sqrt();
