@@ -1,4 +1,4 @@
-<!-- Pull request делается в ветку tauri. Правила — в CONTRIBUTING.md, устройство кода — в AGENTS.md. -->
+<!-- Pull request делается в ветку native/rust. Правила — в CONTRIBUTING.md, устройство кода — в AGENTS.md. -->
 
 ## Что добавлено или исправлено
 

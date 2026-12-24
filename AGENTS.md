@@ -5,9 +5,10 @@
 ## Коротко
 
 - **Что это:** музыкальный плеер для Windows, Linux и Android. Играет SoundCloud, YouTube Music и локальные файлы; переносит плейлисты из Spotify, Яндекс Музыки, Deezer и VK.
-- **Стек:** Tauri 2 (Rust) — нативная оболочка; React 19 + TypeScript + Vite — весь интерфейс и вся логика плеера; Zustand — состояние; Kotlin — Android-часть.
-- **Основная ветка — `tauri`.** В `main` кода нет. Все ветки и pull request'ы делаются от `tauri` и в `tauri`.
-- **Язык:** интерфейс на русском. Код, комментарии, имена и сообщения коммитов — на английском.
+- **Два плеера в одном репозитории:** Windows — нативный (`native/`: Rust, egui, Direct3D 11, WASAPI, без браузерного движка); Linux и Android — Tauri 2 (`src-tauri/`) с интерфейсом на React 19 + TypeScript + Vite (`src/`), Zustand и Kotlin на Android. Общее для обоих — `shared/`.
+- **Основная ветка — `native/rust`**, из неё выходят релизы. В `main` кода нет, `tauri` — прежняя версия до 0.7.6. Все ветки и pull request'ы делаются от `native/rust` и в `native/rust`.
+- **Новая возможность нужна в обоих плеерах**, если автор не сказал иначе.
+- **Язык:** интерфейс на русском с английским переводом. Код, комментарии, имена, сообщения коммитов, README и описания релизов (`packaging/release-notes.md`) — на английском.
 
 ## Структура
 
@@ -27,20 +28,25 @@ src/                    интерфейс и логика (TypeScript, React)
     actions.ts          runAction(): что делает каждая команда (клавиши, трей, мини-плеер)
     session.ts          сохранение и восстановление очереди и позиции
   player/               ядро воспроизведения
-    engine.ts           две <audio>-«деки», hls.js, кроссфейд, Media Session; объект `player`
+    engine.ts           очередь, загрузка, переходы между песнями, кроссфейд; объект `player`
+    deck.ts             одна <audio>-«дека»: hls.js или обычный файл
+    listening.ts        сколько песни действительно прослушано: история, статистика, Last.fm
+    mediaSession.ts     системная медиаплашка и медиаклавиши
+    steer.ts            PlayerAction: действия, которые может перехватить «Слушать вместе»
     store.ts            usePlayer: очередь, индекс, статус, позиция
     streams.ts          выбор потока; если не играет — копия трека на другом сервисе
     match.ts            «та же ли это запись»: сравнение названий, артистов, длительности
     radio.ts, effects.ts  похожие треки, скорость/тон/реверберация
   audio/, equalizer/    граф Web Audio: эквалайзер, лимитер, выравнивание громкости, тон
-  services/             клиенты сервисов: soundcloud, youtube, spotify, yandex, lyrics
+  services/             клиенты сервисов: soundcloud, youtube, spotify, yandex, lyrics, Last.fm
   library/              лайки, плейлисты, импорт по ссылке, коды плейлистов
   offline/              скачанные треки и списки, которые держатся полными
   stats/                история, статистика прослушиваний, умные плейлисты
-  recap/                «Итоги года»: экраны-истории и картинка на память (правила — docs/year-recap.md, общие с нативной сборкой)
+  recap/                «Итоги года»: экраны-истории, музыка под ними и картинка на память (правила — docs/year-recap.md, общие с нативной сборкой)
   jam/                  «Слушать вместе» через Nostr-релеи
     protocol.ts         чистые правила (коды, позиция, окно очереди) — покрыты тестами
     engine.ts           сессия: хост ведёт, гости подстраиваются (`jam`)
+    lobby.ts            публичный список сессий
     link.ts             сеть и шифрование; грузится только когда нужна
   pages/                страницы (HomePage, SearchPage, …) и вкладки настроек
   ui/                   компоненты, навигация (ui/navigation.ts), тосты, WebGL-фон
@@ -48,16 +54,30 @@ src/                    интерфейс и логика (TypeScript, React)
   settings/             useSettings, горячие клавиши, резервная копия
   styles/               base.css, app.css, phone.css (вёрстка телефона)
 
-src-tauri/              нативная часть (Rust)
-  src/lib.rs            точка входа: команды (#[tauri::command]), плагины, окно, setup
-  src/proxy.rs          протокол evproxy:// — запросы к сервисам в обход CORS, только белый список
+native/                 плеер для Windows (Rust); устройство — в native/README.md
+  src/audio/            звуковой движок: декодирование, две деки, эквалайзер и эффекты
+  src/player/           очередь и подбор источника (loading.rs, matching.rs), музыка «Итогов года» (backing.rs)
+  src/services/         клиенты сервисов
+  src/jam/              «Слушать вместе»: engine.rs и engine/ (host, guest, lobby)
+  src/ui/               окно, рисовальщик на Direct3D 11, мини-плеер, снимки страниц
+  src/app/              каркас окна (frame.rs), страницы, диалоги и вкладки настроек (pages/)
+
+shared/                 общая библиотека обоих плееров (evplayer-shared)
+  src/proxy.rs          запросы к сервисам, только белый список
   src/media_server.rs   HTTP-сервер на 127.0.0.1 с секретом в адресе: звук для <audio> с Range
   src/library.rs        локальные файлы: теги (lofty), обложки, слежение за папками (notify)
   src/offline.rs        скачивание треков
   src/discord.rs        статус в Discord (RPC), «Попросить присоединиться»
+  src/lastfm.rs         Last.fm: вход, «сейчас играет», скробблинг с очередью без сети
+  src/services.rs       входы в SoundCloud и Spotify
+  src/leftovers.rs      убирает с диска файлы функций, которых больше нет
+  checks/*.json         примеры, которые проходят тесты обоих плееров
+
+src-tauri/              оболочка для Linux и Android (Rust)
+  src/lib.rs            точка входа: плагины, окно, setup, список команд
+  src/commands/         команды страницы (#[tauri::command]): data, files, desktop, accounts
   src/overlay.rs, tray.rs, updates.rs   мини-плеер, трей, автообновление (только ПК)
   src/memory.rs, diagnostics.rs         память и процессы WebView2
-  src/leftovers.rs      убирает с диска файлы функций, которых больше нет
   src/mobile/mod.rs     заглушки для телефона с теми же именами, что у ПК-модулей
   tauri.conf.json       окно, CSP, схема evplayer://, ключ обновлений
   capabilities/         что страницам разрешено из API Tauri
@@ -71,13 +91,17 @@ packaging/arch/         PKGBUILD
 
 ## Как это работает
 
+Ниже — о Tauri-сборке; нативная описана в [native/README.md](native/README.md). Правила общие.
+
+**Общие проверки.** `shared/checks/*.json` — примеры правил, которые в двух плеерах написаны дважды (та же ли запись, «Итоги года», «Слушать вместе», Last.fm). Их проходят и `pnpm test`, и `cargo test` в `native`. Меняете правило — добавьте сюда пример и поправьте оба плеера.
+
 **Страница делает почти всё сама.** Поиск, разбор ответов сервисов, очередь, эквалайзер — в TypeScript. Rust нужен для того, чего страница не может: обойти CORS, отдать звук и файлы, трей, глобальные клавиши, Discord, обновления.
 
 **Связь страницы и Rust — только через `window.evplayer`.** Его тип описан в `src/platform/api.ts`, реализация — в `src/platform/tauri.ts`. Остальной код не импортирует `@tauri-apps/api` напрямую. В обычном браузере (`pnpm web`, тесты) `window.evplayer` нет, и приложение работает без нативных функций — код обязан это переживать (`window.evplayer?.…`).
 
 **Страна подключения.** `src/services/region.ts` узнаёт страну соединения (Cloudflare trace через тот же прокси) и, если защита региона включена в Настройки → Сервисы, не обращается к SoundCloud из отмеченных стран (по умолчанию выключено); песни тогда играют из копии на YouTube Music.
 
-**Подбор копий.** Правила в `src/player/match.ts`: чужая песня с тем же названием — не та песня. Импорт требует исполнителя и пропускает превью; копию на SoundCloud тоже ищут только с совпадением исполнителя; пародии, «в стиле», lo-fi и подобное — это другие версии. Менять осторожно и с тестами в `match.test.ts`.
+**Подбор копий.** Правила в `src/player/match.ts`: чужая песня с тем же названием — не та песня. Импорт требует исполнителя и пропускает превью; копию на SoundCloud тоже ищут только с совпадением исполнителя; пародии, «в стиле», lo-fi и подобное — это другие версии. То же самое в `native/src/player/matching.rs`. Менять осторожно, в обоих плеерах и с примерами в `shared/checks/match.json`.
 
 **Сеть.** Запросы к сервисам идут через `evproxy://` (`proxy.rs`). Разрешённые хосты перечислены **в трёх местах**, и их надо менять вместе:
 1. `OPEN_HOSTS` в `shared/src/proxy.rs`;
@@ -94,7 +118,7 @@ packaging/arch/         PKGBUILD
 
 ### Как добавить команду в Rust
 
-1. `#[tauri::command] fn my_thing(...)` в `src-tauri/src/lib.rs` (или в своём модуле) и её имя в `generate_handler![...]`.
+1. `#[tauri::command] pub fn my_thing(...)` в подходящем файле `src-tauri/src/commands/` и её путь в `generate_handler![...]` в `lib.rs`.
 2. Метод в `EvPlayerApi` (`src/platform/api.ts`) с комментарием, что он делает.
 3. Реализация в `src/platform/tauri.ts`: `invoke("my_thing", {...})`.
 4. Если команда только для ПК — заглушка для телефона.
@@ -126,7 +150,7 @@ packaging/arch/         PKGBUILD
 
 ## Как запускать и тестировать
 
-Нужны Node.js 22+, pnpm, Rust; на Linux — системные библиотеки из README.
+Нужны Node.js 22+, pnpm, Rust; на Linux — системные библиотеки из README; для `native/` — ещё MSVC и CMake.
 
 | Команда | Что делает |
 |---|---|
@@ -134,8 +158,10 @@ packaging/arch/         PKGBUILD
 | `pnpm dev` | приложение целиком (Rust + страница с горячей перезагрузкой) |
 | `pnpm web` | только страница в браузере на http://localhost:5173: вёрстка, поиск и воспроизведение SoundCloud и YouTube Music работают (см. «Как проверить внешний вид»); трея, клавиш, файлов, Discord и обновлений нет |
 | `pnpm typecheck` | проверка типов |
-| `pnpm test` | тесты Vitest (`src/**/*.test.ts`, окружение jsdom) |
-| `cd src-tauri && cargo test` | тесты Rust (`#[cfg(test)] mod tests` внизу модулей) |
+| `pnpm test` | тесты Vitest (`src/**/*.test.ts`; тесту, которому нужна страница, — первая строка `// @vitest-environment jsdom`) |
+| `cargo test` в `native`, `shared` и `src-tauri` | тесты Rust (`#[cfg(test)] mod tests` внизу модулей) |
+| `cd native && cargo build --release` | плеер для Windows одним файлом |
+| `evplayer-native.exe --snapshot out.png --page home` | картинка страницы нативного плеера без окна |
 | `pnpm build` | typecheck + сборка страницы |
 | `pnpm tauri build` | установщик (Windows: NSIS; Linux: `--bundles deb,rpm,appimage`) |
 | `pnpm tauri android build --apk` | APK (нужны Android SDK и NDK) |
@@ -176,7 +202,7 @@ packaging/arch/         PKGBUILD
 - **Коммит — после каждого законченного куска.** Сделали часть системы (функцию, исправление, правку CI, раздел документации) и проверили её — сразу коммит с понятным описанием. Не копите несколько разных изменений в одном коммите и не оставляйте законченную работу незакоммиченной.
 - Сообщение на английском, первая строка описывает **что изменилось для пользователя**, а не что сделано в коде: `Listen together: guests in step with the host; seeking that works`, `Android: the player stays in the notifications, paused too`. Часто с префиксом области: `Jam:`, `Android:`, `Discord:`, `CI:`.
 - Если нужно — пустая строка и пара предложений о причине.
-- Один коммит — одна законченная мысль. Версия меняется отдельным коммитом (`0.7.0`) в `package.json` и `src-tauri/Cargo.toml` вместе.
+- Один коммит — одна законченная мысль. Версия меняется отдельным коммитом (`0.8.2`) в `package.json`, `src-tauri/Cargo.toml` и `native/Cargo.toml` вместе.
 
 ## Что нельзя ломать
 

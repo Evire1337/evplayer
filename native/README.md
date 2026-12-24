@@ -1,120 +1,85 @@
-# EvPlayer — нативная версия для Windows
+# EvPlayer for Windows, the native player
 
-Ветка `native/rust`, папка `native/`. Тот же EvPlayer, что в Tauri-сборке, но без браузерного
-движка: окно рисует видеокарта (Direct3D 11), звук свой (WASAPI), весь код на Rust. Цель —
-повторить текущий плеер как можно точнее и тратить как можно меньше памяти, процессора и
-видеокарты.
+This folder is the Windows version of EvPlayer: the same player as the Tauri build for Linux and
+Android, without a browser engine. The graphics card draws the window (Direct3D 11), the sound
+engine is its own (WASAPI), and all of the code is Rust. The goal is to match the Tauri player as
+closely as possible while using as little memory, processor and graphics power as possible.
 
-Сборка Tauri (`tauri`, `fix/0.7.7`) не тронута. Нативная версия читает те же данные, поэтому
-при первом запуске библиотека, плейлисты, настройки, статистика, скачанное и аккаунты
-переезжают сами, а файлы обеих сборок понимают друг друга.
+It reads the data of the older Tauri version, so on the first start the library, playlists,
+settings, statistics, downloads and accounts move over by themselves. Files from either build
+(backups, playlist codes) work in the other.
 
-## Как устроено
+## How it is built
 
-| Часть | Чем сделано |
+| Part | Made with |
 |---|---|
-| Окно | winit; интерфейс egui; свой рисовальщик на Direct3D 11 (шейдеры собраны заранее, без компилятора в программе). Без видеокарты — рисует процессор (softbuffer), только изменившиеся места |
-| Кадры | кадр рисуется, только когда картинка изменилась; скрытое или свёрнутое окно не раскладывается и не рисуется; через 5 с (2 с с экономией памяти) отпускает видеокарту, обложки и страницы |
-| Живой фон | шейдер Tauri-сборки, переписанный на HLSL; половинное разрешение, 30 кадров/с во время песни, 10 на паузе; между кадрами интерфейса он не раскладывается заново |
-| Иконки и логотип | те же контуры из `Icons.tsx` и `logo.svg`, свой векторный растеризатор: каждая иконка рисуется один раз под свой размер в пикселях |
-| Звук | cpal (WASAPI), symphonia (MP3, AAC, FLAC, Vorbis, WAV, ALAC), libopus для Opus; две деки без пауз между песнями, кроссфейд, свой ресемплер, эквалайзер, выравнивание громкости, лимитер, тон, реверберация |
-| Сеть | reqwest; только хосты из белого списка Tauri-сборки (`OPEN_HOSTS`) |
-| Данные | `%APPDATA%\EvPlayer\native\*.json` в формате localStorage Tauri-сборки; при первом запуске читается её хранилище WebView2 |
-| Система | трей, глобальные клавиши, медиаклавиши и плашка Windows (SMTC), статус в Discord, одна копия программы, мини-плеер |
+| Window | winit; the interface in egui; its own renderer on Direct3D 11 with shaders compiled ahead of time. Without a graphics card the processor draws (softbuffer), only the parts that changed |
+| Frames | a frame is drawn only when the picture changes. A hidden or minimized window is not laid out or drawn; after 5 s (2 s with memory saving on) it lets go of the graphics card, covers and pages |
+| Live background | the Tauri build's shader rewritten in HLSL, at half resolution: 30 frames a second while a song plays, 10 when paused |
+| Icons | the same outlines as the Tauri build, each drawn once for its size in pixels |
+| Sound | cpal (WASAPI), symphonia (MP3, AAC, FLAC, Vorbis, WAV, ALAC), libopus; two decks for gapless playback and crossfade; its own resampler, equalizer, loudness levelling, limiter, pitch and reverb |
+| Network | reqwest, only to the hosts on the list in `shared/src/proxy.rs` |
+| Data | `%APPDATA%\EvPlayer\native\*.json`, in the format of the Tauri build's localStorage |
+| System | tray, global hotkeys, media keys and the Windows media flyout (SMTC), Discord status, a single running copy, the mini player |
+| Shared code | `../shared`: Discord, Last.fm, local files, downloads, service sign-in; both players use it |
 
-Сборка: `cd native && cargo build --release` (Rust 1.85+, MSVC). Запуск в трей: `--hidden`.
-Тесты: `cargo test`; проверки с настоящей сетью: `cargo test -- --ignored net_`.
+Where things are in `src/`: `audio/` is the sound engine, `player/` the queue and the choice of
+sources, `services/` the clients of the music services, `jam/` listening together, `ui/` the window
+and the renderer, `app/` the pages, dialogs and settings.
 
-## Что перенесено
+## Building and testing
 
-- **Воспроизведение**: SoundCloud (прогрессив и HLS, все форматы), YouTube Music (AAC и Opus),
-  свои файлы; копия с другого сервиса, если трек не играет; без пауз между песнями, кроссфейд,
-  перемотка, очередь, перемешивание, повтор, автовоспроизведение похожих, радио по треку,
-  возврат очереди и позиции при запуске, пауза при отключении наушников.
-- **Страницы**: Главная (приветствие, «Сегодня прослушано», недавнее, рекомендации, «Похоже
-  на…», «Собрано для вас», «Ваш топ-10»), Поиск, Библиотека, плейлисты (сортировка, поиск,
-  колонки, меню «…», обложка, код плейлиста), «Сейчас играет» с текстом песни и очередью,
-  исполнители, альбомы, свои файлы.
-- **Звук**: эквалайзер (6 и 10 полос, пресеты Tauri-сборки), выравнивание громкости,
-  защита от перегрузки, скорость, тон, реверберация.
-- **Импорт**: по ссылке или коду (SoundCloud, YouTube, Spotify — плейлисты целиком без входа,
-  Deezer, Яндекс Музыка, список песен из VK, коды EvPlayer в обе стороны), архив данных Spotify.
-- **Аккаунты**: профиль SoundCloud (лайки, плейлисты, синхронизация лайков при запуске), вход в
-  SoundCloud через OAuth с полной синхронизацией, вход в Spotify или своё приложение («Любимые
-  треки», плейлисты), профиль Яндекс Музыки.
-- **Офлайн**: скачивание треков и списков, списки, которые докачиваются сами, «Скачанное»,
-  копии в папку с тегами.
-- **Статистика**: прослушивания, топы за неделю, месяц и всё время, умные плейлисты.
-- **«Слушать вместе»**: тот же протокол (Nostr-релеи, подписи BIP-340, шифрование NIP-44), так
-  что нативная копия и Tauri-копия сидят в одной сессии; организатор и гости, вход по запросу,
-  общий список, смена кода, QR-код, чат, реакции, статус в Discord.
-- **Мини-плеер** поверх всех окон (со сглаженными углами), трей, клавиши, медиаклавиши.
-- **Настройки**: все вкладки, резервная копия (тот же файл, что у Tauri-сборки), диагностика,
-  обновления, английский интерфейс.
-
-## Что не перенесено или отличается
-
-- **Только Windows.** Linux и Android остаются на Tauri-сборке.
-- **Автообновление** работает только когда в релизе на GitHub есть запись
-  `windows-x86_64-native` в `latest.json` (файл программы и его подпись тем же ключом). Сейчас
-  её нет, и программа так и пишет, не трогая установщик Tauri-сборки.
-- **Discord «Попросить присоединиться»** не используется — так же, как в Tauri-сборке (рядом с
-  ним Discord не показывает кнопки-ссылки).
-- **Размытие под стеклянными панелями** (`backdrop-filter`) не повторено: панели полупрозрачные,
-  но фон под ними не размыт. Фон и так мягкий, разница небольшая.
-- **Цветные эмодзи** в тексте рисуются одноцветными; реакции «Слушать вместе» — те же картинки
-  Fluent Emoji, что в Tauri-сборке.
-- **Не проверено вживую** (нужны чужие аккаунты или приложения): вход в Spotify и SoundCloud через
-  OAuth, полная синхронизация с SoundCloud (проверена логика сравнения), профиль Яндекс Музыки,
-  перезапуск после восстановления копии, сессия «Слушать вместе» с Tauri-клиентом (проверены
-  две нативные копии и совпадение шифрования со спецификацией).
-
-## Замеры
-
-Средние значения трёх запусков каждой сборки; запуски чередовались (Tauri, нативная, Tauri…).
-В каждом запуске программа сама открывала окно с главной страницей, и её никто не трогал. Звук
-не играл.
-
-| | Tauri 0.7.6 | Нативная (`94fa2bf`) |
-|---|---|---|
-| Процессов | 8 (программа и WebView2) | 1 |
-| Потоков | 250 | 40 |
-| Память, частная (private) | 291 МБ | 102 МБ |
-| Память, рабочий набор (WS) | 453 МБ | 162 МБ |
-| Процессор за первые ~10 с после запуска | 7,6 с | 1,6 с |
-| Процессор в простое, за 10 с | 1,41 с | 0,04 с |
-| Окно появилось через | 205 мс (137–341) | 510 мс (422–607) |
-| Через 25 с после сворачивания: частная / WS | 294 / 435 МБ (9 процессов) | 25 / 70 МБ |
-| Запуск сразу в трей (`--hidden`): частная / WS | — | 8,6 / 100 МБ, 24 потока, 0,02 с процессора за 10 с |
-
-Как читать цифры:
-
-- **Частная память** — то, что занимает только эта программа, сумма по всем её процессам. Это
-  главная цифра. **Рабочий набор** ещё включает общие с другими программами системные библиотеки
-  (у нативной сборки в трее это почти все 100 МБ), поэтому сумма рабочих наборов больше, чем
-  программа реально отнимает у системы.
-- **Процессор после запуска** — сколько процессорного времени набрала вся программа к десятой
-  секунде: загрузка, разбор данных, первая отрисовка. **В простое** — сколько она тратит за
-  следующие 10 с, ничего не делая (на главной странице идёт живой фон).
-- **Окно появилось** — когда видно окно с заголовком «EvPlayer», а не когда в нём нарисована
-  страница. Tauri-сборка показывает окно раньше и рисует страницу уже в нём; нативная показывает
-  окно, когда первый кадр готов. По этой цифре Tauri-сборка быстрее; сколько она потом рисует
-  страницу, скрипт не видит, поэтому время до готовой страницы здесь не сравнивается.
-- **После сворачивания** нативная сборка отпускает видеокарту, обложки и разложенные страницы
-  (через 5 с), а Tauri-сборка держит WebView2 целиком.
-- Tauri-сборку в трей (`--hidden`) этим скриптом не мерили.
-
-Как мерили: `native/tools/measure.ps1` — запускает программу, ждёт её видимое окно «EvPlayer»,
-через 10 с суммирует память и процессорное время программы и всех запущенных ею процессов
-(WebView2 — это дерево процессов), ещё через 10 с — снова, затем сворачивает окно и через 25 с
-мерит память ещё раз; закрывает только то, что сам запустил. Запуск:
+You need Rust 1.85+, the MSVC build tools and CMake (for libopus).
 
 ```powershell
-powershell -File native\tools\measure.ps1 -Exe путь\к\программе.exe -Minimize 25
+cargo build --release
+cargo test
+cargo test -- --ignored net_     # checks against the real services
 ```
 
-Машина: AMD Ryzen 5 2600 (6 ядер, 12 потоков), 16 ГБ памяти, NVIDIA GTX 970, Windows 10 Home
-22H2, экран 2560×1440. Tauri-сборка — установленная 0.7.6 (`EvPlayer.exe` 28 МБ плюс общий
-WebView2); нативная — `cargo build --release` с коммита `94fa2bf` (один файл, 14,4 МБ). У обеих
-одни и те же данные (библиотека, плейлисты, история). Цифры одной машины и одного дня: на другом
-железе и с другой библиотекой они будут другими, но соотношение должно сохраниться.
+`--hidden` starts in the tray. A page can be saved as a picture without opening a window:
+
+```powershell
+evplayer-native.exe --snapshot out.png --page "search:Tame Impala" --size 1440x900 --english
+```
+
+`shared/checks/*.json` holds cases that both players' tests run: which recordings are the same, the
+year in review, listening together, Last.fm. If you change such a rule in one player, change it in
+the other too, or its tests fail.
+
+## Differences from the Tauri build
+
+- Windows only. Linux and Android stay on Tauri.
+- Panels are translucent, but the background under them is not blurred.
+- Colour emoji inside text are drawn in one colour.
+- Not tried with real accounts: signing in to Spotify, SoundCloud and Last.fm, full sync with
+  SoundCloud, and a listening session between a native and a Tauri copy. The logic behind them is
+  covered by tests.
+
+## Measurements
+
+Private memory is what only this program uses, added up over all of its processes. No sound was
+playing.
+
+| | Tauri 0.7.6 | Native 0.8.2 | Native, 24 December 2026 |
+|---|---|---|---|
+| Processes | 8 (the program and WebView2) | 1 | 1 |
+| Private memory, window open | 291 MB | 102 MB | 78 MB |
+| Private memory, minimized | 294 MB | 39 MB | 20 MB |
+| Private memory, started in the tray | not measured | 24 MB | 9 MB |
+| Processor in the tray | not measured | 1.3 % of one core | 0.1 % of one core |
+
+- The two native columns were measured on the same day, on the same computer with the same library:
+  private memory about 15 s after the start with the home page open, and again 11 to 15 s after
+  minimizing. They are single runs, so treat differences of a few megabytes as noise.
+- The Tauri column was measured earlier with [tools/measure.ps1](tools/measure.ps1), as the average
+  of three runs on a Ryzen 5 2600 with 16 GB of memory, a GTX 970 and a 2560×1440 screen, 25 s after
+  minimizing.
+- Minimized, the native player also asks Windows to take back memory it no longer touches. It then
+  occupies about 5 MB of RAM.
+
+To measure a build yourself:
+
+```powershell
+powershell -File native\tools\measure.ps1 -Exe path\to\program.exe -Minimize 25
+```

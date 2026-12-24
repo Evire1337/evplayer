@@ -52,7 +52,7 @@ pub struct Shared {
     pub device_rate: AtomicU32,
     /// the sound card stopped (unplugged): the stream must be made again
     pub broken: AtomicBool,
-    /// peak level of the last moment, as f32 bits (the "Дорожки" meters, a test without sound)
+    /// peak level of the last moment, as f32 bits (a test without sound)
     pub peak: AtomicU32,
     /// how far the sound card plays behind what was just made, in microseconds
     pub latency_us: AtomicU32,
