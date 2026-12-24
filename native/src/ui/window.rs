@@ -97,6 +97,11 @@ fn backdrop_rests(focused: bool, playing: bool, fading: bool) -> bool {
     !focused && !playing && !fading
 }
 
+/// The widest picture given to the video card, and the width of the sheet egui keeps the drawn
+/// letters on. That sheet doubles in height as it fills: at 8192 wide it took 16 MB, and as much
+/// again on the card, for a few hundred letters. No cover is wider than 1024.
+const MAX_TEXTURE: usize = 2048;
+
 /// how often a window hidden behind another looks whether it can be seen again
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
 
@@ -166,9 +171,10 @@ impl Shell {
         ctx.set_request_repaint_callback(|info| events::send(Event::Repaint(info.delay)));
         self.ctx = ctx;
         if let Some(window) = &self.window {
-            self.state = Some(egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, window, Some(window.scale_factor() as f32), window.theme(), Some(8192)));
+            self.state = Some(egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, window, Some(window.scale_factor() as f32), window.theme(), Some(MAX_TEXTURE)));
         }
         self.last_print = 0;
+        crate::diagnostics::give_memory_back();
     }
 
     fn paint(&mut self, el: &ActiveEventLoop) {
@@ -407,7 +413,7 @@ impl ApplicationHandler<Event> for Shell {
             }
         });
         crate::stage("window created");
-        let state = egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, &window, Some(window.scale_factor() as f32), window.theme(), Some(8192));
+        let state = egui_winit::State::new(self.ctx.clone(), ViewportId::ROOT, &window, Some(window.scale_factor() as f32), window.theme(), Some(MAX_TEXTURE));
         self.state = Some(state);
         egui_winit::update_viewport_info(&mut self.info, &self.ctx, &window, true);
         self.app.attach_window(&window);

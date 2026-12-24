@@ -8,6 +8,26 @@ pub struct Memory {
     pub working_mb: f64,
 }
 
+/// The window went to sleep: what it needed is free by now, but the program's heap and Windows'
+/// count of its pages keep it "just in case". Both are asked to let go, once; a page still
+/// needed comes back by itself the moment it is touched.
+pub fn give_memory_back() {
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new().name("memory".into()).spawn(|| {
+        use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation, SetProcessWorkingSetSizeEx};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // the video driver takes a moment to clean up after the window's card
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: its version, no flags
+        let info: [u32; 2] = [1, 0];
+        // SAFETY: both calls take plain values; null is "every heap of this process"
+        unsafe {
+            HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, info.as_ptr() as _, std::mem::size_of_val(&info));
+            SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
+        }
+    });
+}
+
 #[cfg(windows)]
 pub fn memory() -> Memory {
     use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};

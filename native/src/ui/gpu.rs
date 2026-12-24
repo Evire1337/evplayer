@@ -82,6 +82,8 @@ pub struct GpuRenderer {
     lost: bool,
 }
 
+const _: () = assert!(std::mem::size_of::<egui::Color32>() == 4 && std::mem::align_of::<egui::Color32>() <= 4);
+
 fn rgba(c: egui::Color32) -> [u8; 4] {
     c.to_array()
 }
@@ -288,7 +290,8 @@ impl GpuRenderer {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        let px: Vec<[u8; 4]> = img.pixels.iter().map(|c| rgba(*c)).collect();
+        // the pixels go to the card as they are: a colour is its four bytes (checked below)
+        let px = &img.pixels;
         let linear = d.options.magnification == egui::TextureFilter::Linear;
         if let Some([x, y]) = d.pos {
             let Some(t) = self.textures.get(&id) else { return Ok(()) };
