@@ -27,6 +27,8 @@ const screens: Record<string, string> = {
   "Перемешать": "Shuffle",
   "Предыдущий": "Previous",
   "Пауза": "Pause",
+  "Без музыки": "Music off",
+  "Включить музыку": "Music on",
   "Играть": "Play",
   "Следующий": "Next",
   "Звук, скорость и тон": "Sound, speed and pitch",

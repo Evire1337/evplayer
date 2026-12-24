@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TrackStatsRecord } from "@/stats/listeningStats";
+import { musicOf, startMs } from "./music";
 import { character, characterFacts, defaultYear, isRecapSeason, yearRecap, type YearRecap } from "./recap";
 
 const MIN = 60_000;
@@ -125,5 +126,23 @@ describe("the character", () => {
 
   it("survives a year with nothing in it", () => {
     expect(characterFacts(recap([]))).toEqual({ song: 0, artist: 0, variety: 0, perDay: 0 });
+  });
+});
+
+describe("the music under the screens", () => {
+  const SCREEN_IDS = ["intro", "time", "songs", "song", "top-songs", "artist", "top-artists", "calendar", "character", "card"];
+  const played = (r: YearRecap) => SCREEN_IDS.map((id) => musicOf(r, id)?.id ?? "-").join("");
+  const song = (id: string, artist: string, n: number) => record(id, { "2026-03-03": [n, n] }, { artist, artistId: artist });
+
+  // the same songs and answers as in the native build's test (native/src/recap.rs)
+  it("is the song of the year under its own screen, and others of the year under the rest", () => {
+    expect(played(recap([song("a", "X", 9), song("b", "Y", 5), song("c", "X", 4), song("d", "Z", 3)]))).toBe("bbcaaccdda");
+    expect(played(recap([song("a", "X", 20)]))).toBe("aaaaaaaaaa");
+    expect(played(recap([]))).toBe("----------");
+  });
+
+  it("starts from the middle of a song, a short one from its beginning", () => {
+    expect(startMs(200_000)).toBe(70_000);
+    expect(startMs(30_000)).toBe(0);
   });
 });

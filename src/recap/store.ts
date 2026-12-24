@@ -11,13 +11,15 @@ interface RecapState {
   index: number;
   /** the year whose card on Home was closed: it comes back with the next year's recap */
   hidden: number | null;
+  /** the stories without their music (the button in their corner) */
+  silent: boolean;
 }
 
 export const useRecap = create<RecapState>()(
-  persist((): RecapState => ({ open: false, year: defaultYear(), index: 0, hidden: null }), {
+  persist((): RecapState => ({ open: false, year: defaultYear(), index: 0, hidden: null, silent: false }), {
     name: "evplayer.recap.v1",
     storage: createJSONStorage(() => localStorage),
-    partialize: (s) => ({ hidden: s.hidden }) as RecapState,
+    partialize: (s) => ({ hidden: s.hidden, silent: s.silent }) as RecapState,
   }),
 );
 
