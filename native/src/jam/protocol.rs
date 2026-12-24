@@ -97,6 +97,32 @@ pub fn is_message(v: &Value) -> bool {
 mod tests {
     use super::*;
 
+    /// what the page's tests run too (src/jam/protocol.test.ts): both builds meet in one session
+    #[test]
+    fn the_checks_both_builds_share() {
+        let checks: Value = serde_json::from_str(include_str!("../../../shared/checks/jam.json")).unwrap();
+        let rows = |k: &str| checks[k].as_array().unwrap_or_else(|| panic!("no {k}")).clone();
+        for r in rows("codes") {
+            assert_eq!(normalize_code(r[0].as_str().unwrap()), r[1].as_str().unwrap());
+        }
+        for r in rows("tickets") {
+            assert_eq!(ticket_of(r[0].as_str().unwrap()).as_deref(), r[1].as_str());
+        }
+        for r in rows("rooms") {
+            let (tag, key) = crate::jam::crypto::room_secrets(r[0].as_str().unwrap());
+            assert_eq!((tag.as_str(), crate::jam::crypto::hex(&key).as_str()), (r[1].as_str().unwrap(), r[2].as_str().unwrap()));
+        }
+        for c in rows("positions") {
+            assert_eq!(position_now(&c["now"], c["clock"].as_f64().unwrap(), c["duration"].as_f64().unwrap()), c["expect"].as_f64().unwrap(), "{c}");
+        }
+        for r in rows("names") {
+            assert_eq!(same_name(r[0].as_str().unwrap(), r[1].as_str().unwrap()), r[2] == true, "{r}");
+        }
+        for r in rows("messages") {
+            assert_eq!(is_message(&r[0]), r[1] == true, "{r}");
+        }
+    }
+
     fn track(i: usize, extra: usize) -> Track {
         Track { id: format!("sc:{i}"), title: format!("Song {i}{}", "x".repeat(extra)), duration_ms: 200_000.0, ..Default::default() }
     }

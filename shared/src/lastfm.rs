@@ -418,9 +418,11 @@ mod tests {
 
     #[test]
     fn a_song_counts_after_half_of_it_or_four_minutes() {
-        assert_eq!(scrobble_after_ms(30_000.0), None);
-        assert_eq!(scrobble_after_ms(200_000.0), Some(100_000.0));
-        assert_eq!(scrobble_after_ms(3_600_000.0), Some(240_000.0));
+        // the page runs the same cases (src/services/lastfm.test.ts)
+        let checks: serde_json::Value = serde_json::from_str(include_str!("../checks/scrobble.json")).unwrap();
+        for r in checks["after"].as_array().unwrap() {
+            assert_eq!(scrobble_after_ms(r[0].as_f64().unwrap()), r[1].as_f64(), "{r}");
+        }
     }
 
     #[test]

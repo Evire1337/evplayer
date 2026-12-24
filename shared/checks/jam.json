@@ -1,0 +1,34 @@
+{
+  "about": "Listening together: src/jam/protocol.ts and native/src/jam/. Both builds meet in one session, so they have to agree on all of this",
+  "codes": [
+    [" jam - 7k9p 2qxz ","JAM-7K9P-2QXZ"],
+    ["7k9p2qxz","JAM-7K9P-2QXZ"],
+    ["evplayer://jam/JAM-7K9P-2QXZ","JAM-7K9P-2QXZ"],
+    ["JAM-7K9P-2QXZ~a1b2","JAM-7K9P-2QXZ"],
+    ["JAM-7K9P-2Q",""],
+    ["",""]
+  ],
+  "tickets": [
+    ["JAM-7K9P-2QXZ~a1b2","a1b2"],
+    ["JAM-7K9P-2QXZ",null]
+  ],
+  "rooms": [
+    ["JAM-7K9P-2QXZ","114b604dc0dbc4710bf898b372d24229","eae98913f61ea8a53c39ad2727ebee5251ebe8e5b44b2df8c323b7628b5ca736"],
+    ["JAM-2222-2222","ebacfebb9744f66999b7f73bdaa39f8c","9f42ff5e760e13bcb5c4de3659f76013f043df7f426384cd60231ad12e3fa8b8"]
+  ],
+  "positions": [
+    {"now":{"index":0,"trackId":"sc:1","playing":true,"positionMs":10000,"at":1000},"clock":4000,"duration":0,"expect":13000},
+    {"now":{"index":0,"trackId":"sc:1","playing":false,"positionMs":10000,"at":1000},"clock":4000,"duration":0,"expect":10000},
+    {"now":{"index":0,"trackId":"sc:1","playing":true,"positionMs":10000,"at":1000},"clock":999000,"duration":60000,"expect":60000},
+    {"now":{"index":0,"trackId":"sc:1","playing":true,"positionMs":10000,"at":1000},"clock":0,"duration":0,"expect":10000}
+  ],
+  "names": [
+    [" Вася ","вася",true],
+    ["Вася","Вася2",false]
+  ],
+  "messages": [
+    [{"t":"chat","id":"1","text":"hi"},true],
+    [{"t":"hack"},false],
+    [null,false]
+  ]
+}

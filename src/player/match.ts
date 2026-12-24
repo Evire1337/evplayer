@@ -97,6 +97,44 @@ export function artistScore(wanted: Track, candidate: Track): number {
   return nameOverlap(words(splitTitle(wanted).artist), words(`${candidate.artists.map((a) => a.name).join(" ")} ${candidate.title}`));
 }
 
+const artistNames = (track: Track) => track.artists.map((a) => a.name).join(" ");
+
+/**
+ * What a bracket may say without being another version: how the release is named, who is on
+ * it, its year.
+ */
+const PLAIN_BRACKET_WORDS = new Set([
+  "remaster", "remastered", "radio", "edit", "version", "original", "explicit", "clean", "single", "album", "deluxe", "bonus", "track",
+  "mono", "stereo", "official", "audio", "video", "music", "lyric", "lyrics", "visualizer", "visualiser", "hd", "hq", "4k", "from", "the",
+  "оригинал", "версия", "официальный", "клип", "текст", "премьера", "сингл",
+  // a re-upload's credit line: «(all credits to …)», «(no copyright)»
+  "all", "credit", "credits", "go", "goes", "to", "no", "copyright", "not", "my", "song", "own",
+]);
+/** "(feat. X)", "(prod. by X)", "(with X)", "(при уч. X)": who is on it, not a version */
+const ON_IT = ["feat", "ft", "prod", "with", "при уч", "при участии", "w/"];
+
+/**
+ * The candidate's brackets say something the wanted song does not: «Школа не нужна
+ * (mylancore)», «(Пират)», «(дуэт)» — most often another person's version.
+ */
+function extraBracket(wanted: Track, candidate: Track): boolean {
+  const known = words(`${wanted.title} ${artistNames(wanted)}`);
+  const names = words(artistNames(candidate));
+  return [...candidate.title.matchAll(/\(([^)]*)\)|\[([^\]]*)\]/g)].some((m) => {
+    const inside = (m[1] ?? m[2] ?? "").toLowerCase();
+    if (ON_IT.some((p) => inside.trimStart().startsWith(p))) return false;
+    return inside
+      .split(/[^\p{L}\p{N}]+/u)
+      .some((w) => [...w].length > 1 && !/^[0-9]+$/.test(w) && !PLAIN_BRACKET_WORDS.has(w) && !known.has(w) && !names.has(w));
+  });
+}
+
+/**
+ * A recording this long is not a song but a mix, a stream or a video: never a song's
+ * "original" unless the song itself is that long.
+ */
+const SONG_LENGTH_LIMIT_MS = 7 * 60_000;
+
 /** the title without what is in brackets: "VVV (HE'S BACK)" is "vvv" */
 const mainTitle = (track: Track) => simplify(splitTitle(track).title.replace(/\([^)]*\)|\[[^\]]*\]/g, " "));
 
@@ -107,15 +145,24 @@ const mainTitle = (track: Track) => simplify(splitTitle(track).title.replace(/\(
  */
 export function isOriginal(wanted: Track, candidate: Track): boolean {
   const title = mainTitle(wanted);
-  if (!title || title !== mainTitle(candidate) || !sameVersion(wanted, candidate)) return false;
+  if (!title || title !== mainTitle(candidate) || !sameTags(wanted, candidate) || extraBracket(wanted, candidate)) return false;
+  // the wanted song's own bracket ("(mylancore)") is another version, unless the wanted one is
+  // plainly a part of the candidate (a snippet titled "VVV (HE'S BACK)" of "VVV")
+  const aPart = wanted.durationMs > 0 && wanted.durationMs < candidate.durationMs * 0.6;
+  if (extraBracket(candidate, wanted) && !aPart) return false;
   // about as long, or the wanted one is plainly a part of it; a little longer is an extended mix
   const diff = wanted.durationMs && candidate.durationMs ? Math.abs(wanted.durationMs - candidate.durationMs) : 0;
   if (diff > 15000 && wanted.durationMs > candidate.durationMs * 0.6) return false;
+  // much longer is fine for a part of the song (a snippet's full version), not for an
+  // eleven-minute video standing in for a two-minute song
+  if (diff > 15000 && candidate.durationMs > wanted.durationMs && candidate.durationMs > SONG_LENGTH_LIMIT_MS) return false;
   const artist = words(splitTitle(wanted).artist);
   return nameOverlap(artist, words(candidate.artists.map((a) => a.name).join(" "))) === 1;
 }
 
-function sameVersion(wanted: Track, candidate: Track): boolean {
+const sameVersion = (wanted: Track, candidate: Track) => sameTags(wanted, candidate) && !extraBracket(wanted, candidate) && !extraBracket(candidate, wanted);
+
+function sameTags(wanted: Track, candidate: Track): boolean {
   const a = versionTags(wanted.title);
   const b = versionTags(candidate.title);
   return a.size === b.size && [...a].every((tag) => b.has(tag));
@@ -160,6 +207,8 @@ export function matchScore(wanted: Track, candidate: Track): number {
   for (const tag of new Set([...wantedTags, ...candidateTags])) {
     if (wantedTags.has(tag) !== candidateTags.has(tag)) score -= 0.35;
   }
+  // a bracket naming someone else ("(mylancore)") counts as another version too
+  if (extraBracket(wanted, candidate) || extraBracket(candidate, wanted)) score -= 0.35;
   return score;
 }
 

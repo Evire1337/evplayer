@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
+import checks from "../../shared/checks/recap.json";
 import type { TrackStatsRecord } from "@/stats/listeningStats";
 import { musicOf, startMs } from "./music";
 import { character, characterFacts, defaultYear, isRecapSeason, yearRecap, type YearRecap } from "./recap";
@@ -130,20 +131,37 @@ describe("the character", () => {
   });
 });
 
-describe("the music under the screens", () => {
+// what the native build's test runs too (native/src/recap.rs): both must tell the same year
+describe("the checks both builds share", () => {
   const SCREEN_IDS = ["intro", "time", "songs", "song", "top-songs", "artist", "top-artists", "calendar", "character", "card"];
-  const played = (r: YearRecap) => SCREEN_IDS.map((id) => musicOf(r, id)?.id ?? "-").join("");
-  const song = (id: string, artist: string, n: number) => record(id, { "2026-03-03": [n, n] }, { artist, artistId: artist });
-
-  // the same songs and answers as in the native build's test (native/src/recap.rs)
-  it("is the song of the year under its own screen, and others of the year under the rest", () => {
-    expect(played(recap([song("a", "X", 9), song("b", "Y", 5), song("c", "X", 4), song("d", "Z", 3)]))).toBe("bbcaaccdda");
-    expect(played(recap([song("a", "X", 20)]))).toBe("aaaaaaaaaa");
-    expect(played(recap([]))).toBe("----------");
+  const known = (r: YearRecap): Record<string, unknown> => ({
+    plays: r.plays,
+    minutes: r.ms / MIN,
+    songs: r.topSongs.map((s) => s.track.id),
+    artists: r.artists.map((a) => [a.name, a.plays]),
+    discoveries: r.discoveries,
+    activeDays: r.activeDays,
+    streak: r.streak,
+    bestDay: r.bestDay && [r.bestDay.day, r.bestDay.ms / MIN],
+    enough: r.enough,
+    firstDay: r.firstDay,
+    lateStart: r.lateStart,
+    character: character(r).name,
+    music: SCREEN_IDS.map((id) => musicOf(r, id)?.id ?? "-").join(""),
   });
 
-  it("starts from the middle of a song, a short one from its beginning", () => {
-    expect(startMs(200_000)).toBe(70_000);
-    expect(startMs(30_000)).toBe(0);
+  it.each(checks.cases)("$name", (c) => {
+    const records = c.tracks.map((t) => {
+      const r = record(t.id, t.days as unknown as Record<string, [number, number]>, { first: `${t.first}T12:00:00` });
+      r.track.artists = t.artists.map(([id, name]) => ({ id, name }));
+      return r;
+    });
+    const all = known(recap(records, c.year));
+    expect(Object.fromEntries(Object.keys(c.expect).map((k) => [k, all[k]]))).toEqual(c.expect);
   });
+});
+
+it("the recap's music starts from the middle of a song, a short one from its beginning", () => {
+  expect(startMs(200_000)).toBe(70_000);
+  expect(startMs(30_000)).toBe(0);
 });

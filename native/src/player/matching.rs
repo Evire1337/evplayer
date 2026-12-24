@@ -362,32 +362,62 @@ pub fn song_key(t: &Track) -> String {
 mod tests {
     use super::*;
     use crate::model::{Artist, Source};
+    use serde_json::Value;
 
-    fn tr(title: &str, artist: &str, duration: f64, id: &str) -> Track {
-        Track { id: id.into(), source: Source::Soundcloud, title: title.into(), artists: vec![Artist { id: artist.into(), name: artist.into() }], duration_ms: duration, ..Default::default() }
-    }
-    fn t(title: &str, artist: &str, duration: f64) -> Track {
-        tr(title, artist, duration, title)
-    }
-    fn yt(mut t: Track) -> Track {
-        t.source = Source::Youtube;
-        t
+    /// a song of shared/checks/match.json
+    fn song(v: &Value) -> Track {
+        let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let (title, artist) = (text("title"), text("artist"));
+        Track {
+            id: v["id"].as_str().unwrap_or(&title).to_string(),
+            source: if v["source"] == "youtube" { Source::Youtube } else { Source::Soundcloud },
+            title,
+            artists: vec![Artist { id: artist.clone(), name: artist }],
+            duration_ms: v["ms"].as_f64().unwrap_or_default(),
+            preview: v["preview"] == true,
+            explicit: v["explicit"] == true,
+            ..Default::default()
+        }
     }
 
+    /// The page runs the same cases (src/player/match.test.ts), so a rule changed in one build
+    /// and forgotten in the other shows here.
     #[test]
-    fn cleans_titles() {
-        assert_eq!(simplify("Get Lucky (Official Video) feat. Pharrell"), "get lucky");
-    }
-
-    #[test]
-    fn prefers_the_same_song_with_a_similar_length() {
-        let w = yt(t("Daft Punk - Get Lucky (Official Video)", "Daft Punk", 248000.0));
-        let good = tr("Get Lucky", "Daft Punk", 247000.0, "good");
-        let remix = tr("Get Lucky (Remix)", "Daft Punk", 300000.0, "remix");
-        let other = tr("Lose Yourself to Dance", "Daft Punk", 250000.0, "other");
-        assert!(match_score(&w, &good) > match_score(&w, &remix));
-        assert_eq!(best_match(&w, &[other.clone(), remix, good], 0.72, false, false).unwrap().id, "good");
-        assert!(best_match(&w, &[other], 0.72, false, false).is_none());
+    fn the_checks_both_builds_share() {
+        let checks: Value = serde_json::from_str(include_str!("../../../shared/checks/match.json")).unwrap();
+        let rows = |k: &str| checks[k].as_array().unwrap_or_else(|| panic!("no {k}")).clone();
+        for r in rows("simplify") {
+            assert_eq!(simplify(r[0].as_str().unwrap()), r[1].as_str().unwrap());
+        }
+        for r in rows("query") {
+            assert_eq!(search_query_for(&song(&serde_json::json!({ "title": r[0], "artist": r[1] }))), r[2].as_str().unwrap());
+        }
+        for r in rows("versions") {
+            let mut tags: Vec<_> = version_tags(r[0].as_str().unwrap()).into_iter().collect();
+            tags.sort();
+            assert_eq!(serde_json::json!(tags), r[1], "{}", r[0]);
+        }
+        for c in rows("same") {
+            assert_eq!(is_same_recording(&song(&c["wanted"]), &song(&c["candidate"]), c["anyArtist"] == true), c["expect"] == true, "same: {}", c["name"]);
+        }
+        for c in rows("original") {
+            assert_eq!(is_original(&song(&c["wanted"]), &song(&c["candidate"])), c["expect"] == true, "original: {}", c["name"]);
+        }
+        let candidates = |c: &Value| c["candidates"].as_array().unwrap().iter().map(song).collect::<Vec<_>>();
+        for c in rows("pick") {
+            let all = candidates(&c);
+            let best = best_match(&song(&c["wanted"]), &all, c["threshold"].as_f64().unwrap(), c["requireArtist"] == true, c["playable"] == true);
+            assert_eq!(best.map(|t| t.id.as_str()), c["expect"].as_str(), "pick: {}", c["name"]);
+        }
+        for c in rows("order") {
+            let wanted = song(&c["wanted"]);
+            let mut all = candidates(&c);
+            for _ in 0..2 {
+                all.sort_by(|a, b| copy_order(&wanted, a, b));
+                assert_eq!(serde_json::json!(all.iter().map(|t| &t.id).collect::<Vec<_>>()), c["expect"], "order: {}", c["name"]);
+                all.reverse();
+            }
+        }
     }
 
     #[test]
@@ -406,130 +436,5 @@ mod tests {
         assert_eq!(version_labels("Супермаркет (speed up)"), ["speed up"]);
         assert!(version_labels("Song (Original Mix)").is_empty());
         assert!(version_labels("Школа не нужна").is_empty());
-    }
-
-    #[test]
-    fn a_long_video_is_not_the_original_of_a_short_song() {
-        // «Школа не нужна» (1:51) was played from an 11:43 video with the same name
-        let w = t("Школа не нужна", "ПОШЛАЯ МОЛЛИ", 111000.0);
-        assert!(!is_original(&w, &yt(t("Школа не нужна", "Пошлая Молли", 703000.0))));
-        assert!(!is_same_recording(&w, &yt(t("Школа не нужна", "Пошлая Молли", 703000.0)), true));
-        // a one-minute part still gets its whole song
-        assert!(is_original(&t("Школа не нужна", "ПОШЛАЯ МОЛЛИ", 60000.0), &yt(t("Школа не нужна", "Пошлая Молли", 200000.0))));
-    }
-
-    #[test]
-    fn a_bracket_naming_someone_else_is_another_version() {
-        let w = t("Школа не нужна", "uglystephan", 124000.0);
-        assert!(!is_same_recording(&w, &yt(t("Школа не нужна (mylancore)", "uglystephan", 126000.0)), true));
-        assert!(!is_same_recording(&w, &yt(t("Школа не нужна (Пират)", "serrpir", 124000.0)), true));
-        // and the other way: a remix wanted is not the original
-        assert!(!is_same_recording(&t("uglystephan - Школа не нужна (mylancore)", "extradiller", 126000.0), &yt(t("Школа не нужна", "uglystephan", 124000.0)), true));
-        // who is on it, the year and the release's words are the same song
-        assert!(is_same_recording(&t("Мишка", "Пошлая Молли", 156000.0), &yt(t("Мишка (feat. KATERINA)", "Пошлая Молли", 159000.0)), true));
-        assert!(is_same_recording(&w, &yt(t("Школа не нужна (Remastered 2021)", "uglystephan", 124000.0)), true));
-        assert!(is_same_recording(&w, &yt(t("Школа не нужна (Official Audio)", "uglystephan", 124000.0)), true));
-    }
-
-    #[test]
-    fn does_not_take_a_longer_title_by_the_same_artist() {
-        let w = yt(t("Love", "Kendrick Lamar", 213000.0));
-        assert!(!is_same_recording(&w, &t("Love Me Harder", "Kendrick Lamar", 214000.0), false));
-        assert!(is_same_recording(&w, &t("LOVE.", "Kendrick Lamar", 213500.0), false));
-        assert!(is_same_recording(&w, &t("Kendrick Lamar - Love (Official Audio)", "kendricklamar", 213000.0), false));
-    }
-
-    #[test]
-    fn takes_a_copy_under_another_name_when_title_and_length_agree() {
-        let sc = t("VVV (HE'S BACK)", "mikeeysmind", 80000.0);
-        assert!(is_same_recording(&sc, &yt(t("VVV (HE'S BACK)", "Mikeey", 81000.0)), true));
-        assert!(is_same_recording(&sc, &yt(t("VVV (HE'S BACK)", "Someone Else", 81000.0)), true));
-        assert!(!is_same_recording(&sc, &yt(t("VVV (HE'S BACK)", "Someone Else", 81000.0)), false));
-        assert!(!is_same_recording(&sc, &yt(t("VVV (HE'S BACK)", "Someone Else", 95000.0)), false));
-        assert!(!is_same_recording(&sc, &yt(t("VVV (HE'S BACK) (Sped Up)", "Mikeey", 81000.0)), false));
-        assert!(is_same_recording(&sc, &yt(t("VVV HE'S BACK (ALL CREDITS TO mikeeysmind) not my song", "CYBERMASK", 81000.0)), true));
-        let original = yt(t("VVV", "mikeeysmind", 228000.0));
-        assert!(is_same_recording(&sc, &original, false));
-        assert!(is_original(&sc, &original));
-        let mut other = original.clone();
-        other.artists = vec![Artist { id: "x".into(), name: "WizNation".into() }];
-        assert!(!is_original(&sc, &other));
-        assert!(!is_original(&t("Love Story", "Artist", 200000.0), &t("Love", "Artist", 100000.0)));
-        let mut remix = original.clone();
-        remix.title = "VVV (Remix)".into();
-        assert!(!is_original(&sc, &remix));
-    }
-
-    #[test]
-    fn not_a_parody_or_a_stranger_s_song() {
-        let wanted = tr("Not Like Us", "Kendrick Lamar", 274000.0, "spotify");
-        let original = tr("Not Like Us", "Kendrick Lamar", 275000.0, "original");
-        let stranger = tr("Not Like Us", "DJ Random", 276000.0, "stranger");
-        let parody = tr("Kendrick Lamar - Not Like Us (Parody)", "xX_fan_Xx", 274000.0, "parody");
-        let style = tr("Not Like Us (In the style of Kendrick Lamar)", "Karaoke Hits", 274000.0, "style");
-        assert!(version_tags("Not Like Us (Parody)").contains("parody"));
-        assert!(version_tags("Песня (пародия)").contains("parody"));
-        assert!(is_same_recording(&wanted, &original, false));
-        for other in [&stranger, &parody, &style] {
-            assert!(!is_same_recording(&wanted, other, false), "{}", other.id);
-        }
-        let all = [stranger.clone(), parody, style, original];
-        assert_eq!(best_match(&wanted, &all, 0.65, true, false).unwrap().id, "original");
-        assert!(best_match(&wanted, &[stranger], 0.65, true, false).is_none());
-    }
-
-    #[test]
-    fn does_not_import_a_preview() {
-        let wanted = t("Blinding Lights", "The Weeknd", 200000.0);
-        let mut preview = tr("Blinding Lights", "The Weeknd", 200000.0, "preview");
-        preview.preview = true;
-        let full = tr("Blinding Lights", "The Weeknd", 201000.0, "full");
-        assert_eq!(best_match(&wanted, &[preview.clone(), full], 0.65, false, true).unwrap().id, "full");
-        assert!(best_match(&wanted, &[preview], 0.65, false, true).is_none());
-    }
-
-    #[test]
-    fn builds_a_search_query() {
-        assert_eq!(search_query_for(&t("Daft Punk - Get Lucky (Official Video)", "convar", 1.0)), "daft punk get lucky");
-    }
-
-    #[test]
-    fn sees_version_tags_in_brackets() {
-        let mut tags: Vec<_> = version_tags("Song [Phonk Remix]").into_iter().collect();
-        tags.sort();
-        assert_eq!(tags, vec!["phonk", "remix"]);
-        assert!(!version_tags("Song (Radio Edit)").contains("edit"));
-        assert!(!version_tags("Song (Original Mix)").contains("mix"));
-        assert!(version_tags("Песня (ускоренная версия)").contains("sped"));
-    }
-
-    #[test]
-    fn does_not_play_a_remix_in_place_of_the_original() {
-        let w = yt(t("He's back", "OUENZA", 184000.0));
-        assert!(!is_same_recording(&w, &t("OUENZA - He's back [Phonk Remix]", "someone", 186000.0), false));
-        assert!(!is_same_recording(&w, &t("He's back", "OUENZA", 212000.0), false));
-        assert!(is_same_recording(&w, &t("He's Back", "OUENZA", 185000.0), false));
-    }
-
-    #[test]
-    fn the_uncensored_copy_between_equal_ones_and_never_over_a_better_one() {
-        let wanted = tr("Money Trees", "Kendrick Lamar", 386000.0, "want");
-        let clean = tr("Money Trees", "Kendrick Lamar", 386000.0, "clean");
-        let mut explicit = tr("Money Trees", "Kendrick Lamar", 386000.0, "explicit");
-        explicit.explicit = true;
-        let mut remix = tr("Money Trees (Remix)", "DJ Someone", 330000.0, "remix");
-        remix.explicit = true;
-        let mut v = vec![clean.clone(), explicit.clone()];
-        v.sort_by(|a, b| copy_order(&wanted, a, b));
-        assert_eq!(v[0].id, "explicit");
-        let mut v = vec![explicit.clone(), clean.clone()];
-        v.sort_by(|a, b| copy_order(&wanted, a, b));
-        assert_eq!(v[0].id, "explicit");
-        let mut v = vec![remix, clean.clone()];
-        v.sort_by(|a, b| copy_order(&wanted, a, b));
-        assert_eq!(v[0].id, "clean");
-        let target = tr("Money Trees", "Kendrick Lamar", 386000.0, "name:Money Trees");
-        assert_eq!(best_match(&target, &[explicit.clone(), clean.clone()], 0.65, true, false).unwrap().id, "explicit");
-        assert_eq!(best_match(&target, &[clean, explicit], 0.65, true, false).unwrap().id, "explicit");
     }
 }

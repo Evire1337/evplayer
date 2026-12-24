@@ -225,6 +225,47 @@ mod tests {
         d
     }
 
+    /// what the page's tests run too (src/recap/recap.test.ts): both must tell the same year
+    #[test]
+    fn the_checks_both_builds_share() {
+        use serde_json::{json, Value};
+        let checks: Value = serde_json::from_str(include_str!("../../shared/checks/recap.json")).unwrap();
+        for c in checks["cases"].as_array().unwrap() {
+            let mut d = Data::default();
+            for t in c["tracks"].as_array().unwrap() {
+                let text = |v: &Value| v.as_str().unwrap().to_string();
+                let artists = t["artists"].as_array().unwrap().iter().map(|a| Artist { id: text(&a[0]), name: text(&a[1]) }).collect();
+                let days = t["days"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), Row { n: v[0].as_u64().unwrap() as u32, ms: v[1].as_f64().unwrap() * 60_000.0 })).collect();
+                let track = Track { id: text(&t["id"]), artists, ..Default::default() };
+                d.tracks.insert(track.id.clone(), Record { track, days, old: Row { n: 900, ms: 9e9 }, first: format!("{}T12:00:00Z", text(&t["first"])), last: String::new(), sid: None, sms: None });
+            }
+            let r = of_year(&d, c["year"].as_i64().unwrap() as i32);
+            let all = json!({
+                "plays": r.plays,
+                "minutes": r.ms / 60_000.0,
+                "songs": r.songs.iter().map(|s| &s.track.id).collect::<Vec<_>>(),
+                "artists": r.artists.iter().map(|a| json!([a.name, a.plays])).collect::<Vec<_>>(),
+                "discoveries": r.discoveries,
+                "activeDays": r.active_days,
+                "streak": r.streak,
+                "bestDay": r.best_day.map(|(d, ms)| json!([day_key(d), ms / 60_000.0])),
+                "enough": r.enough(),
+                "firstDay": r.first_day.map(day_key),
+                "lateStart": r.partial_since().is_some(),
+                "character": r.character.words()[0],
+                "music": (1..=10).map(|s| r.music(s).map_or("-", |t| t.id.as_str())).collect::<String>(),
+            });
+            for (k, want) in c["expect"].as_object().unwrap() {
+                // 61 and 61.0 are the same number
+                let same = match (all[k].as_f64(), want.as_f64()) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => all[k].to_string().replace(".0]", "]") == want.to_string(),
+                };
+                assert!(same, "{}: {k} is {}, not {want}", c["name"], all[k]);
+            }
+        }
+    }
+
     #[test]
     fn counts_only_the_year_s_days() {
         let d = data(&[

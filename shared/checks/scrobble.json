@@ -1,0 +1,11 @@
+{
+  "about": "When a song counts for Last.fm: its length, how much has to be heard (ms). src/services/lastfm.ts and shared/src/lastfm.rs",
+  "after": [
+    [0,null],
+    [30000,null],
+    [30001,15000.5],
+    [200000,100000],
+    [480000,240000],
+    [3600000,240000]
+  ]
+}

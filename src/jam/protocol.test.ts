@@ -1,6 +1,27 @@
 import { describe, expect, it } from "vitest";
+import checks from "../../shared/checks/jam.json";
 import type { Track } from "@/types";
+import type { JamNow } from "./types";
 import { fitTracks, inviteLink, newCode, normalizeCode, positionNow, queueWindow, readMessage, roomSecrets, sameName, ticketOf } from "./protocol";
+
+// what the native build's tests run too (native/src/jam/protocol.rs)
+describe("the checks both builds share", () => {
+  it("reads codes and passes alike", () => {
+    for (const [typed, code] of checks.codes) expect(normalizeCode(typed)).toBe(code);
+    for (const [typed, ticket] of checks.tickets) expect(ticketOf(typed as string) ?? null).toBe(ticket);
+  });
+  it("meets in the same room with the same key", async () => {
+    for (const [code, tag, key] of checks.rooms) {
+      const room = await roomSecrets(code);
+      expect([room.tag, [...room.key].map((b) => b.toString(16).padStart(2, "0")).join("")]).toEqual([tag, key]);
+    }
+  });
+  it("agrees where the song is, who is who and what a message is", () => {
+    for (const c of checks.positions) expect(positionNow(c.now as JamNow, c.clock, c.duration)).toBe(c.expect);
+    for (const [a, b, same] of checks.names) expect(sameName(a as string, b as string)).toBe(same);
+    for (const [message, ok] of checks.messages) expect(readMessage(JSON.stringify(message)) !== null).toBe(ok);
+  });
+});
 
 const track = (i: number, extra = 0): Track => ({
   id: `sc:${i}`,

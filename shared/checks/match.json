@@ -1,0 +1,65 @@
+{
+  "about": "Is this the same recording? src/player/match.ts and native/src/player/matching.rs",
+  "simplify": [
+    ["Get Lucky (Official Video) feat. Pharrell","get lucky"]
+  ],
+  "query": [
+    ["Daft Punk - Get Lucky (Official Video)","convar","daft punk get lucky"]
+  ],
+  "versions": [
+    ["Song [Phonk Remix]",["phonk","remix"]],
+    ["Song (Radio Edit)",[]],
+    ["Song (Original Mix)",[]],
+    ["Песня (ускоренная версия)",["sped"]],
+    ["Not Like Us (Parody)",["parody"]],
+    ["Песня (пародия)",["parody"]]
+  ],
+  "same": [
+    {"name":"a longer title by the same artist","wanted":{"title":"Love","artist":"Kendrick Lamar","ms":213000,"source":"youtube"},"candidate":{"title":"Love Me Harder","artist":"Kendrick Lamar","ms":214000},"anyArtist":false,"expect":false},
+    {"name":"punctuation and case","wanted":{"title":"Love","artist":"Kendrick Lamar","ms":213000,"source":"youtube"},"candidate":{"title":"LOVE.","artist":"Kendrick Lamar","ms":213500},"anyArtist":false,"expect":true},
+    {"name":"the artist in the title","wanted":{"title":"Love","artist":"Kendrick Lamar","ms":213000,"source":"youtube"},"candidate":{"title":"Kendrick Lamar - Love (Official Audio)","artist":"kendricklamar","ms":213000},"anyArtist":false,"expect":true},
+    {"name":"another artist name, looked for on YouTube","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV (HE'S BACK)","artist":"Mikeey","ms":81000,"source":"youtube"},"anyArtist":true,"expect":true},
+    {"name":"someone else, same title and length, on YouTube","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV (HE'S BACK)","artist":"Someone Else","ms":81000,"source":"youtube"},"anyArtist":true,"expect":true},
+    {"name":"someone else among SoundCloud uploads","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV (HE'S BACK)","artist":"Someone Else","ms":81000,"source":"youtube"},"anyArtist":false,"expect":false},
+    {"name":"someone else and another length","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV (HE'S BACK)","artist":"Someone Else","ms":95000,"source":"youtube"},"anyArtist":false,"expect":false},
+    {"name":"sped up","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV (HE'S BACK) (Sped Up)","artist":"Mikeey","ms":81000,"source":"youtube"},"anyArtist":false,"expect":false},
+    {"name":"a re-upload with credits","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV HE'S BACK (ALL CREDITS TO mikeeysmind) not my song","artist":"CYBERMASK","ms":81000,"source":"youtube"},"anyArtist":true,"expect":true},
+    {"name":"the artist's own longer original","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV","artist":"mikeeysmind","ms":228000,"source":"youtube"},"anyArtist":false,"expect":true},
+    {"name":"the song itself","wanted":{"title":"Not Like Us","artist":"Kendrick Lamar","ms":274000},"candidate":{"title":"Not Like Us","artist":"Kendrick Lamar","ms":275000},"anyArtist":false,"expect":true},
+    {"name":"a stranger","wanted":{"title":"Not Like Us","artist":"Kendrick Lamar","ms":274000},"candidate":{"title":"Not Like Us","artist":"DJ Random","ms":276000},"anyArtist":false,"expect":false},
+    {"name":"a parody","wanted":{"title":"Not Like Us","artist":"Kendrick Lamar","ms":274000},"candidate":{"title":"Kendrick Lamar - Not Like Us (Parody)","artist":"xX_fan_Xx","ms":274000},"anyArtist":false,"expect":false},
+    {"name":"in the style of","wanted":{"title":"Not Like Us","artist":"Kendrick Lamar","ms":274000},"candidate":{"title":"Not Like Us (In the style of Kendrick Lamar)","artist":"Karaoke Hits","ms":274000},"anyArtist":false,"expect":false},
+    {"name":"a remix in place of the original","wanted":{"title":"He's back","artist":"OUENZA","ms":184000,"source":"youtube"},"candidate":{"title":"OUENZA - He's back [Phonk Remix]","artist":"someone","ms":186000},"anyArtist":false,"expect":false},
+    {"name":"the same title, another length","wanted":{"title":"He's back","artist":"OUENZA","ms":184000,"source":"youtube"},"candidate":{"title":"He's back","artist":"OUENZA","ms":212000},"anyArtist":false,"expect":false},
+    {"name":"the same song","wanted":{"title":"He's back","artist":"OUENZA","ms":184000,"source":"youtube"},"candidate":{"title":"He's Back","artist":"OUENZA","ms":185000},"anyArtist":false,"expect":true},
+    {"name":"a long video of a short song","wanted":{"title":"Школа не нужна","artist":"ПОШЛАЯ МОЛЛИ","ms":111000},"candidate":{"title":"Школа не нужна","artist":"Пошлая Молли","ms":703000,"source":"youtube"},"anyArtist":true,"expect":false},
+    {"name":"a bracket that names somebody else","wanted":{"title":"Школа не нужна","artist":"uglystephan","ms":124000},"candidate":{"title":"Школа не нужна (mylancore)","artist":"uglystephan","ms":126000,"source":"youtube"},"anyArtist":true,"expect":false},
+    {"name":"a bracket that names another version","wanted":{"title":"Школа не нужна","artist":"uglystephan","ms":124000},"candidate":{"title":"Школа не нужна (Пират)","artist":"serrpir","ms":124000,"source":"youtube"},"anyArtist":true,"expect":false},
+    {"name":"a remix wanted, the original found","wanted":{"title":"uglystephan - Школа не нужна (mylancore)","artist":"extradiller","ms":126000},"candidate":{"title":"Школа не нужна","artist":"uglystephan","ms":124000,"source":"youtube"},"anyArtist":true,"expect":false},
+    {"name":"who is on it","wanted":{"title":"Мишка","artist":"Пошлая Молли","ms":156000},"candidate":{"title":"Мишка (feat. KATERINA)","artist":"Пошлая Молли","ms":159000,"source":"youtube"},"anyArtist":true,"expect":true},
+    {"name":"remastered","wanted":{"title":"Школа не нужна","artist":"uglystephan","ms":124000},"candidate":{"title":"Школа не нужна (Remastered 2021)","artist":"uglystephan","ms":124000,"source":"youtube"},"anyArtist":true,"expect":true},
+    {"name":"official audio","wanted":{"title":"Школа не нужна","artist":"uglystephan","ms":124000},"candidate":{"title":"Школа не нужна (Official Audio)","artist":"uglystephan","ms":124000,"source":"youtube"},"anyArtist":true,"expect":true}
+  ],
+  "original": [
+    {"name":"the artist's own longer original","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV","artist":"mikeeysmind","ms":228000,"source":"youtube"},"expect":true},
+    {"name":"someone else's song of the same name","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV","artist":"WizNation","ms":228000,"source":"youtube"},"expect":false},
+    {"name":"another song of the artist","wanted":{"title":"Love Story","artist":"Artist","ms":200000},"candidate":{"title":"Love","artist":"Artist","ms":100000},"expect":false},
+    {"name":"a remix","wanted":{"title":"VVV (HE'S BACK)","artist":"mikeeysmind","ms":80000},"candidate":{"title":"VVV (Remix)","artist":"mikeeysmind","ms":228000,"source":"youtube"},"expect":false},
+    {"name":"a long video of a short song","wanted":{"title":"Школа не нужна","artist":"ПОШЛАЯ МОЛЛИ","ms":111000},"candidate":{"title":"Школа не нужна","artist":"Пошлая Молли","ms":703000,"source":"youtube"},"expect":false},
+    {"name":"the whole song of a one-minute part","wanted":{"title":"Школа не нужна","artist":"ПОШЛАЯ МОЛЛИ","ms":60000},"candidate":{"title":"Школа не нужна","artist":"Пошлая Молли","ms":200000,"source":"youtube"},"expect":true}
+  ],
+  "pick": [
+    {"name":"the same song with a similar length","wanted":{"title":"Daft Punk - Get Lucky (Official Video)","artist":"Daft Punk","ms":248000,"source":"youtube"},"candidates":[{"title":"Lose Yourself to Dance","artist":"Daft Punk","ms":250000,"id":"other"},{"title":"Get Lucky (Remix)","artist":"Daft Punk","ms":300000,"id":"remix"},{"title":"Get Lucky","artist":"Daft Punk","ms":247000,"id":"good"}],"threshold":0.72,"expect":"good"},
+    {"name":"nothing alike","wanted":{"title":"Daft Punk - Get Lucky (Official Video)","artist":"Daft Punk","ms":248000,"source":"youtube"},"candidates":[{"title":"Lose Yourself to Dance","artist":"Daft Punk","ms":250000,"id":"other"}],"threshold":0.72,"expect":null},
+    {"name":"an import takes the original","wanted":{"title":"Not Like Us","artist":"Kendrick Lamar","ms":274000},"candidates":[{"title":"Not Like Us","artist":"DJ Random","ms":276000,"id":"stranger"},{"title":"Kendrick Lamar - Not Like Us (Parody)","artist":"xX_fan_Xx","ms":274000,"id":"parody"},{"title":"Not Like Us (In the style of Kendrick Lamar)","artist":"Karaoke Hits","ms":274000,"id":"style"},{"title":"Not Like Us","artist":"Kendrick Lamar","ms":275000,"id":"original"}],"threshold":0.65,"requireArtist":true,"expect":"original"},
+    {"name":"and nothing when only a stranger is there","wanted":{"title":"Not Like Us","artist":"Kendrick Lamar","ms":274000},"candidates":[{"title":"Not Like Us","artist":"DJ Random","ms":276000,"id":"stranger"}],"threshold":0.65,"requireArtist":true,"expect":null},
+    {"name":"not a preview","wanted":{"title":"Blinding Lights","artist":"The Weeknd","ms":200000},"candidates":[{"title":"Blinding Lights","artist":"The Weeknd","ms":200000,"id":"preview","preview":true},{"title":"Blinding Lights","artist":"The Weeknd","ms":201000,"id":"full"}],"threshold":0.65,"playable":true,"expect":"full"},
+    {"name":"only a preview","wanted":{"title":"Blinding Lights","artist":"The Weeknd","ms":200000},"candidates":[{"title":"Blinding Lights","artist":"The Weeknd","ms":200000,"id":"preview","preview":true}],"threshold":0.65,"playable":true,"expect":null},
+    {"name":"the uncensored one, whatever the order","wanted":{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"want"},"candidates":[{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"explicit","explicit":true},{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"clean"}],"threshold":0.65,"requireArtist":true,"expect":"explicit"},
+    {"name":"the uncensored one, the other order","wanted":{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"want"},"candidates":[{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"clean"},{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"explicit","explicit":true}],"threshold":0.65,"requireArtist":true,"expect":"explicit"}
+  ],
+  "order": [
+    {"name":"the uncensored one between equals","wanted":{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"want"},"candidates":[{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"clean"},{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"explicit","explicit":true}],"expect":["explicit","clean"]},
+    {"name":"the mark does not lift a remix","wanted":{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"want"},"candidates":[{"title":"Money Trees (Remix)","artist":"DJ Someone","ms":330000,"id":"remix","explicit":true},{"title":"Money Trees","artist":"Kendrick Lamar","ms":386000,"id":"clean"}],"expect":["clean","remix"]}
+  ]
+}
