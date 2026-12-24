@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { importFromLink, linkKind } from "./importLink";
 import { useLibrary } from "./store";

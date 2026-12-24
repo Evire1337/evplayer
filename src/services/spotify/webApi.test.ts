@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettings } from "@/settings/store";
 import { spotifyCollection } from "./webApi";

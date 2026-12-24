@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { bandResponseDb, defaultBands, freqToX, peakBoostDb, presetBands, totalResponseDb, xToFreq } from "./eqModel";
 

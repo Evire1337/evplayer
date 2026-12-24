@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StemSink } from "@/audio/graph";
 import { CHUNK_FRAMES, SOURCE_RATE } from "./pcm";

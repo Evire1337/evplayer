@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "@/types";
 import type { OfflineEntry, OfflineSource } from "@/platform/api";

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSettings } from "@/settings/store";
 import { allowed, forgetCountry, guardSoundCloud, lookupCountry, normalizeCountry, parseCountry, RegionBlockedError } from "./region";
