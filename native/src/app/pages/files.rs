@@ -100,7 +100,7 @@ impl App {
             let art = 210.0;
             let (rect, _) = ui.allocate_exact_size(vec2(art, art), egui::Sense::hover());
             // .files-cover with the music sign, 64
-            ui.painter().add(super::covers::linear_gradient(rect, super::covers::RADIUS, 150.0, &[(super::covers::rgba(0x8ab4ff, 1.0), 0.0), (super::covers::rgba(0x23306b, 1.0), 0.75)]));
+            ui.painter().add(super::covers::linear_gradient(ui.ctx().pixels_per_point(), rect, super::covers::RADIUS, 150.0, &[(super::covers::rgba(0x8ab4ff, 1.0), 0.0), (super::covers::rgba(0x23306b, 1.0), 0.75)]));
             crate::ui::icons::paint(ui.painter(), "music", Rect::from_center_size(rect.center(), vec2(64.0, 64.0)), egui::Color32::WHITE);
             ui.add_space(28.0);
             ui.vertical(|ui| {

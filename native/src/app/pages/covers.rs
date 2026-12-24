@@ -114,8 +114,10 @@ fn at(stops: &[(Color32, f32)], t: f32) -> Color32 {
 }
 
 /// `linear-gradient(<angle>deg, stops…)` filling a rect rounded `r`, as one mesh: rings from
-/// the middle out to the rounded edge, so a stop inside the shape bends where it should
-pub fn linear_gradient(rect: Rect, r: f32, angle_deg: f32, stops: &[(Color32, f32)]) -> Shape {
+/// the middle out to the rounded edge, so a stop inside the shape bends where it should. The
+/// edge fades out over one pixel of the screen (`ppp` pixels in a point), as egui smooths its
+/// own shapes: a mesh is drawn as it is, and without that the corners come out in steps.
+pub fn linear_gradient(ppp: f32, rect: Rect, r: f32, angle_deg: f32, stops: &[(Color32, f32)]) -> Shape {
     let a = angle_deg.to_radians();
     // CSS: 0deg points up, 90deg right; the line is as long as the box seen along it
     let dir = vec2(a.sin(), -a.cos());
@@ -123,13 +125,19 @@ pub fn linear_gradient(rect: Rect, r: f32, angle_deg: f32, stops: &[(Color32, f3
     let c = rect.center();
     let color = |p: Pos2| at(stops, (p - c).dot(dir) / len + 0.5);
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    // the outline: four quarter circles, 9 points each
+    // straight edges lie on whole pixels and stay sharp; only what is rounded is smoothed
+    let soft = if r > 0.0 { 0.5 / ppp } else { 0.0 };
+    // the outline: four quarter circles, 17 points each (fewer show as corners on a large one)
+    const ARC: usize = 16;
     let corners = [(rect.right_top() + vec2(-r, r), -90.0f32), (rect.right_bottom() + vec2(-r, -r), 0.0), (rect.left_bottom() + vec2(r, -r), 90.0), (rect.left_top() + vec2(r, r), 180.0)];
-    let mut edge: Vec<Pos2> = Vec::with_capacity(36);
+    let mut edge: Vec<Pos2> = Vec::with_capacity(4 * (ARC + 1));
+    let mut fade: Vec<Pos2> = Vec::with_capacity(4 * (ARC + 1));
     for (o, start) in corners {
-        for k in 0..=8 {
-            let ang = (start + 90.0 * k as f32 / 8.0).to_radians();
-            edge.push(o + vec2(r * ang.cos(), r * ang.sin()));
+        for k in 0..=ARC {
+            let ang = (start + 90.0 * k as f32 / ARC as f32).to_radians();
+            let out = vec2(ang.cos(), ang.sin());
+            edge.push(o + out * (r - soft));
+            fade.push(o + out * (r + soft));
         }
     }
     const RINGS: usize = 4;
@@ -143,11 +151,19 @@ pub fn linear_gradient(rect: Rect, r: f32, angle_deg: f32, stops: &[(Color32, f3
             mesh.colored_vertex(p, color(p));
         }
     }
+    let rings = if soft > 0.0 {
+        for e in &fade {
+            mesh.colored_vertex(*e, Color32::TRANSPARENT);
+        }
+        RINGS + 1
+    } else {
+        RINGS
+    };
     let idx = |ring: usize, i: usize| (1 + (ring - 1) * n + i % n) as u32;
     for i in 0..n {
         mesh.add_triangle(0, idx(1, i), idx(1, i + 1));
     }
-    for ring in 1..RINGS {
+    for ring in 1..rings {
         for i in 0..n {
             let (a0, a1, b0, b1) = (idx(ring, i), idx(ring, i + 1), idx(ring + 1, i), idx(ring + 1, i + 1));
             mesh.add_triangle(a0, b0, b1);
@@ -192,20 +208,20 @@ pub fn paint(ui: &Ui, images: &mut Images, cover: &Cover, rect: Rect, small: boo
     match cover {
         Cover::Liked => {
             // linear-gradient(145deg, #6ff0c4, #1f6a8a 70%), the heart 42% in #06201d
-            p.add(linear_gradient(rect, r, 145.0, &[(rgba(0x6ff0c4, 1.0), 0.0), (rgba(0x1f6a8a, 1.0), 0.7)]));
+            p.add(linear_gradient(p.pixels_per_point(), rect, r, 145.0, &[(rgba(0x6ff0c4, 1.0), 0.0), (rgba(0x1f6a8a, 1.0), 0.7)]));
             let s = sign(0.42, 0.0);
             crate::ui::icons::paint(p, "heartFill", Rect::from_center_size(rect.center(), vec2(s, s)), rgba(0x06201d, 1.0));
         }
         Cover::Files => {
             // linear-gradient(150deg, #8ab4ff, #23306b 75%), a white folder 48 (64 on the page)
-            p.add(linear_gradient(rect, r, 150.0, &[(rgba(0x8ab4ff, 1.0), 0.0), (rgba(0x23306b, 1.0), 0.75)]));
+            p.add(linear_gradient(p.pixels_per_point(), rect, r, 150.0, &[(rgba(0x8ab4ff, 1.0), 0.0), (rgba(0x23306b, 1.0), 0.75)]));
             let s = sign(0.0, if rect.width() >= 200.0 { 64.0 } else { 48.0 });
             crate::ui::icons::paint(p, "folder", Rect::from_center_size(rect.center(), vec2(s, s)), Color32::WHITE);
         }
         Cover::Smart { hue, arts } => {
             if arts.is_empty() {
                 // .smart-cover: linear-gradient(150deg, hsl(h 80% 62%), hsl(h 70% 18%)), a white sparkle 44
-                p.add(linear_gradient(rect, r, 150.0, &[(hsl(*hue, 0.8, 0.62, 1.0), 0.0), (hsl(*hue, 0.7, 0.18, 1.0), 1.0)]));
+                p.add(linear_gradient(p.pixels_per_point(), rect, r, 150.0, &[(hsl(*hue, 0.8, 0.62, 1.0), 0.0), (hsl(*hue, 0.7, 0.18, 1.0), 1.0)]));
                 let s = sign(0.0, 44.0);
                 crate::ui::icons::paint(p, "sparkle", Rect::from_center_size(rect.center(), vec2(s, s)), Color32::WHITE);
                 return;
@@ -215,7 +231,7 @@ pub fn paint(ui: &Ui, images: &mut Images, cover: &Cover, rect: Rect, small: boo
             let (d, inset, icon) = if small { (18.0, 2.0, 10.0) } else { (26.0, 8.0, 14.0) };
             let badge = Rect::from_min_size(pos2(rect.right() - inset - d, rect.bottom() - inset - d), vec2(d, d));
             p.circle_filled(badge.center() + vec2(0.0, 4.0), d / 2.0 + 2.0, Color32::from_black_alpha(40));
-            p.add(linear_gradient(badge, d / 2.0, 145.0, &[(hsl(*hue, 0.8, 0.6, 1.0), 0.0), (hsl(*hue, 0.7, 0.3, 1.0), 1.0)]));
+            p.add(linear_gradient(p.pixels_per_point(), badge, d / 2.0, 145.0, &[(hsl(*hue, 0.8, 0.6, 1.0), 0.0), (hsl(*hue, 0.7, 0.3, 1.0), 1.0)]));
             crate::ui::icons::paint(p, "sparkle", Rect::from_center_size(badge.center(), vec2(icon, icon)), Color32::WHITE);
         }
         Cover::Playlist { icon, arts } => {
@@ -284,6 +300,20 @@ pub fn row(ui: &mut Ui, images: &mut Images, cover: &Cover, title: &str, sub: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rounded_gradient_fades_out_at_its_edge() {
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 60.0));
+        let stops = [(Color32::RED, 0.0), (Color32::BLUE, 1.0)];
+        let Shape::Mesh(m) = linear_gradient(2.0, rect, 24.0, 145.0, &stops) else { panic!("not a mesh") };
+        // the last ring is clear and lies a quarter of a point (half a pixel) outside the shape
+        let outside: Vec<_> = m.vertices.iter().filter(|v| !rect.contains(v.pos)).collect();
+        assert!(!outside.is_empty());
+        assert!(outside.iter().all(|v| v.color == Color32::TRANSPARENT && rect.expand(0.26).contains(v.pos)));
+        // a square one keeps its edges where they are
+        let Shape::Mesh(m) = linear_gradient(2.0, rect, 0.0, 180.0, &stops) else { panic!("not a mesh") };
+        assert!(m.vertices.iter().all(|v| rect.contains(v.pos) && v.color.a() == 255));
+    }
 
     #[test]
     fn stops_hold_their_colour_past_their_place() {

@@ -331,12 +331,16 @@ impl App {
                 let bin = (((f / nyquist) * data.len() as f64).round() as usize).min(data.len().saturating_sub(1));
                 let v = data.get(bin).copied().unwrap_or(0) as f32 / 255.0;
                 let y = rect.bottom() - v * (HEIGHT - PAD_Y) * 0.9;
+                // its top fades out over a pixel, or the outline runs in steps
+                mesh.colored_vertex(pos2(rect.left() + x, y - 1.0 / p.pixels_per_point()), Color32::TRANSPARENT);
                 mesh.colored_vertex(pos2(rect.left() + x, y), shade(y));
                 mesh.colored_vertex(pos2(rect.left() + x, rect.bottom()), shade(rect.bottom()));
                 if n > 0 {
-                    let a = (n - 1) * 2;
-                    mesh.add_triangle(a, a + 1, a + 2);
-                    mesh.add_triangle(a + 1, a + 3, a + 2);
+                    let a = (n - 1) * 3;
+                    for a in [a, a + 1] {
+                        mesh.add_triangle(a, a + 1, a + 3);
+                        mesh.add_triangle(a + 1, a + 4, a + 3);
+                    }
                 }
                 n += 1;
                 x += 2.0;

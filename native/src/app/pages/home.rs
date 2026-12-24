@@ -284,21 +284,23 @@ impl App {
         }
         let art = Rect::from_min_size(rect.min, vec2(w, w));
         let p = ui.painter().clone();
-        // hsl(var(--hue) 60% 30%) behind, for the squares with no cover
-        p.rect_filled(art, 24, hsl(hue, 0.60, 0.30, 1.0));
-        for (i, t) in tracks.iter().take(4).enumerate() {
+        for i in 0..4 {
             let (col, row) = (i % 2, i / 2);
             let q = Rect::from_min_size(art.min + vec2(col as f32 * w / 2.0, row as f32 * w / 2.0), vec2(w / 2.0, w / 2.0));
             // only the square's outer corner follows the card's rounding
             let corner = CornerRadius { nw: if i == 0 { 24 } else { 0 }, ne: if i == 1 { 24 } else { 0 }, sw: if i == 2 { 24 } else { 0 }, se: if i == 3 { 24 } else { 0 } };
-            let src = crate::ui::images::artwork_of(t);
+            let src = tracks.get(i).and_then(crate::ui::images::artwork_of);
             if let Some(id) = src.as_deref().and_then(|s| self.images.get(s, q.width(), ui.ctx().pixels_per_point())) {
                 // saturate(0.9): a touch greyer
                 egui::Image::new(egui::load::SizedTexture::new(id, q.size())).corner_radius(corner).tint(Color32::from_gray(238)).paint_at(ui, q);
+            } else {
+                // hsl(var(--hue) 60% 30%) in the squares with no cover: under a cover its smooth
+                // edge would add to the cover's own, and the corner would look rough
+                p.rect_filled(q, corner, hsl(hue, 0.60, 0.30, 1.0));
             }
         }
         // .smart-glow: linear-gradient(160deg, hsl(h 80% 55% / .55), hsl(h 70% 12% / .85))
-        p.add(covers::linear_gradient(art, 24.0, 160.0, &[(hsl(hue, 0.80, 0.55, 0.55), 0.0), (hsl(hue, 0.70, 0.12, 0.85), 1.0)]));
+        p.add(covers::linear_gradient(p.pixels_per_point(), art, 24.0, 160.0, &[(hsl(hue, 0.80, 0.55, 0.55), 0.0), (hsl(hue, 0.70, 0.12, 0.85), 1.0)]));
         crate::ui::icons::paint(&p, "sparkle", Rect::from_min_size(pos2(art.left() + 14.0, art.bottom() - 14.0 - 22.0), vec2(22.0, 22.0)), Color32::WHITE);
         if r.hovered() {
             p.rect_filled(art, 24, Color32::from_white_alpha(10));

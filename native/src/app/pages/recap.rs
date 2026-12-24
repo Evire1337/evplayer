@@ -393,7 +393,7 @@ fn draw_slide(pen: &mut Pen, r: Rect, d: &Recap, slide: Slide) {
         Slide::Songs => {
             cover_wall(pen, r, &d.songs);
             // the bars and the window's buttons stay readable over the covers
-            pen.p.add(covers::linear_gradient(Rect::from_min_size(r.min, vec2(r.width(), 130.0)), 0.0, 180.0, &[(Color32::from_black_alpha(170), 0.0), (Color32::from_black_alpha(90), 0.5), (Color32::TRANSPARENT, 1.0)]));
+            pen.p.add(covers::linear_gradient(pen.p.pixels_per_point(), Rect::from_min_size(r.min, vec2(r.width(), 130.0)), 0.0, 180.0, &[(Color32::from_black_alpha(170), 0.0), (Color32::from_black_alpha(90), 0.5), (Color32::TRANSPARENT, 1.0)]));
             let y = r.top() + r.height() * 0.22;
             eyebrow(pen, 0.0, pos2(x, y), &tr("За год у вас прозвучало", "In a year you played"), w);
             let a = pen.text(1.0, pos2(x - 5.0 * u, y + 28.0 * u), Align2::LEFT_TOP, &grouped(count_up(pen.t, d.unique as f64)), theme::heavy(170.0 * u), white, w);
@@ -585,7 +585,7 @@ fn draw_card(pen: &mut Pen, r: Rect, d: &Recap, round: f32) {
     let (dark, light) = Slide::Card.colors();
     let clip = pen.p.clip_rect();
     if round > 0.0 {
-        pen.p.add(covers::linear_gradient(r, round, 160.0, &[(mix(dark, light, 0.32), 0.0), (mix(dark, Color32::BLACK, 0.30), 0.55), (rgba(0x06201d, 1.0), 1.0)]));
+        pen.p.add(covers::linear_gradient(pen.p.pixels_per_point(), r, round, 160.0, &[(mix(dark, light, 0.32), 0.0), (mix(dark, Color32::BLACK, 0.30), 0.55), (rgba(0x06201d, 1.0), 1.0)]));
     } else {
         let was = pen.p.clip_rect();
         pen.p.set_clip_rect(r);
@@ -868,7 +868,7 @@ impl App {
             return;
         }
         let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-        p.add(covers::linear_gradient(r, 24.0, 105.0, &[(rgba(0x7b5cff, 1.0), 0.0), (rgba(0xff5c8a, 1.0), 0.55), (rgba(0xff9f43, 1.0), 1.0)]));
+        p.add(covers::linear_gradient(p.pixels_per_point(), r, 24.0, 105.0, &[(rgba(0x7b5cff, 1.0), 0.0), (rgba(0xff5c8a, 1.0), 0.55), (rgba(0xff9f43, 1.0), 1.0)]));
         for i in 0..5 {
             p.circle_stroke(pos2(r.right() - 120.0, r.center().y), 40.0 + 34.0 * i as f32, Stroke::new(1.5, Color32::from_white_alpha(52 - 9 * i as u8)));
         }
