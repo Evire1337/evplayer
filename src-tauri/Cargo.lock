@@ -1152,7 +1152,7 @@ dependencies = [
 
 [[package]]
 name = "evplayer"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "evplayer-shared",
  "serde",
