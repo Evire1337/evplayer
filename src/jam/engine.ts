@@ -1,9 +1,11 @@
-import { player, type PlayerAction } from "@/player/engine";
+import { player } from "@/player/engine";
+import type { PlayerAction } from "@/player/steer";
 import { currentTrack, usePlayer } from "@/player/store";
 import type { Track } from "@/types";
 import { toast } from "@/ui/toasts";
 import type { JamLink } from "./link";
-import { DRIFT_MS, fitTracks, LOBBY, newCode, normalizeCode, positionNow, queueWindow, sameName, ticketOf } from "./protocol";
+import { Lobby } from "./lobby";
+import { DRIFT_MS, fitTracks, newCode, normalizeCode, positionNow, queueWindow, sameName, ticketOf } from "./protocol";
 import { addChat, addReaction, nameOf, noteAddedBy, resetJam, useJam } from "./store";
 import { JAM_MAX, type JamAccess, type JamControl, type JamMessage, type JamNow, type JamPerson, type JamRequest } from "./types";
 
@@ -31,8 +33,6 @@ const HOST_GONE_MS = 30_000;
 const JOIN_TIMEOUT_MS = 12_000;
 /** how long someone waits to be let in (and the host has to answer) */
 const KNOCK_MS = 3 * 60_000;
-/** a listed session not heard from for this long is taken off the list */
-const LISTED_FOR_MS = 30_000;
 /** time to get "I'm leaving" out before the connection closes */
 const GOODBYE_MS = 1500;
 /** a guest asks for the queue again at most this often */
@@ -55,9 +55,7 @@ class JamEngine {
   // the network part (and its cryptography) loads only when a session or the public list is
   // opened: most people never do, and it would cost them memory and start-up time
   private link: JamLink | null = null;
-  private lobbyLink: JamLink | null = null;
-  private browsing = false;
-  private lobbyTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly lobby = new Lobby((onMessage) => this.newLink(onMessage));
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private stopWatching: (() => void) | null = null;
   // host
@@ -87,7 +85,7 @@ class JamEngine {
     const bye = () => {
       const s = useJam.getState();
       if (s.status === "live" || s.waiting) void this.link?.send(s.host ? { t: "end" } : { t: "leave" });
-      if (s.host && s.listed) void this.lobbyLink?.send({ t: "gone", code: s.code });
+      if (s.host && s.listed) this.lobby.goodbye(s.code);
     };
     window.addEventListener("beforeunload", bye);
     // a phone closes the page without asking first
@@ -139,7 +137,7 @@ class JamEngine {
     player.steerWith(this.steerHost);
     this.stopWatching = this.watchPlayer();
     this.timers.push(setInterval(() => this.beat(), BEAT_MS));
-    if (jam.setup.listed) void this.announce();
+    if (jam.setup.listed) void this.lobby.announce();
   }
 
   async join(input: string): Promise<void> {
@@ -189,7 +187,7 @@ class JamEngine {
   private finish(message?: string): void {
     const s = useJam.getState();
     const wasGuest = !s.host && s.status === "live";
-    if (s.host && s.listed) void this.unlist(s.code);
+    if (s.host && s.listed) void this.lobby.unlist(s.code);
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     clearTimeout(this.joinTimer);
@@ -267,7 +265,7 @@ class JamEngine {
       if (!p.host && now - (this.heard.get(p.id) ?? 0) > GUEST_GONE_MS) this.drop(p.id, `${p.name} отключился`);
     }
     if (j.knocks.some((k) => now - k.at > KNOCK_MS)) useJam.setState((s) => ({ knocks: s.knocks.filter((k) => now - k.at <= KNOCK_MS) }));
-    if (j.listed && this.beats % ANNOUNCE_EVERY === 0) void this.announce();
+    if (j.listed && this.beats % ANNOUNCE_EVERY === 0) void this.lobby.announce();
   }
 
   private nowPlaying(): JamNow {
@@ -460,7 +458,7 @@ class JamEngine {
     useJam.setState({ access });
     if (access === "closed") for (const k of j.knocks) this.turnAway(k.id);
     if (access === "open") for (const k of j.knocks) this.admit(k.id);
-    if (j.listed) void (access === "closed" ? this.unlist(j.code) : this.announce());
+    if (j.listed) void (access === "closed" ? this.lobby.unlist(j.code) : this.lobby.announce());
     this.sendSoon();
   }
 
@@ -470,7 +468,7 @@ class JamEngine {
     j.setSetup({ listed });
     if (!j.host || j.status !== "live") return;
     useJam.setState({ listed });
-    void (listed ? this.announce() : this.unlist(j.code));
+    void (listed ? this.lobby.announce() : this.lobby.unlist(j.code));
   }
 
   kick(id: string): void {
@@ -499,84 +497,19 @@ class JamEngine {
       toast(errorText(e), "error");
       return;
     }
-    if (j.listed) void this.unlist(j.code);
+    if (j.listed) void this.lobby.unlist(j.code);
     this.banned.clear();
     this.pass = ticket();
     useJam.setState({ code, knocks: [] });
     this.sentRev = -1;
     this.sendState();
-    if (j.listed) void this.announce();
+    if (j.listed) void this.lobby.announce();
     toast(`Новый код сессии: ${code}`);
   }
 
-  // ---- the public list ------------------------------------------------------------------
-
-  private async lobby(): Promise<JamLink> {
-    if (!this.lobbyLink) {
-      this.lobbyLink = await this.newLink((msg) => this.lobbyReceive(msg));
-      await this.lobbyLink.join(LOBBY);
-    }
-    return this.lobbyLink;
-  }
-
-  /** the lobby is closed when nobody here looks at it or announces in it */
-  private lobbyIdle(): void {
-    const j = useJam.getState();
-    if (this.browsing || (j.host && j.listed)) return;
-    this.lobbyLink?.close();
-    this.lobbyLink = null;
-  }
-
-  private async announce(): Promise<void> {
-    const j = useJam.getState();
-    if (!j.host || j.status !== "live" || !j.listed || j.access === "closed") return;
-    const song = currentTrack();
-    const link = await this.lobby().catch(() => null);
-    void link?.send({ t: "open", code: j.code, host: j.name, people: j.people.length, access: j.access, song: song ? `${song.artists[0]?.name ?? ""} — ${song.title}` : undefined });
-  }
-
-  private async unlist(code: string): Promise<void> {
-    await this.lobbyLink?.send({ t: "gone", code });
-    this.lobbyIdle();
-  }
-
   /** show the public list (while the join screen is open) or stop */
-  async browse(on: boolean): Promise<void> {
-    this.browsing = on;
-    clearInterval(this.lobbyTimer);
-    if (!on) {
-      useJam.setState({ lobby: [] });
-      this.lobbyIdle();
-      return;
-    }
-    try {
-      await this.lobby();
-    } catch {
-      return; // no connection: the list stays empty
-    }
-    this.lobbyTimer = setInterval(() => {
-      const now = Date.now();
-      useJam.setState((s) => (s.lobby.some((l) => now - l.seen > LISTED_FOR_MS) ? { lobby: s.lobby.filter((l) => now - l.seen <= LISTED_FOR_MS) } : s));
-    }, 5000);
-  }
-
-  private lobbyReceive(msg: JamMessage): void {
-    if (msg.t === "gone") {
-      useJam.setState((s) => ({ lobby: s.lobby.filter((l) => l.code !== msg.code) }));
-      return;
-    }
-    if (msg.t !== "open" || !this.browsing) return;
-    const code = normalizeCode(String(msg.code));
-    if (!code || code === useJam.getState().code) return;
-    const entry = {
-      code,
-      host: String(msg.host ?? "").slice(0, 24) || "Кто-то",
-      people: Math.max(1, Math.min(JAM_MAX, Number(msg.people) || 1)),
-      access: msg.access === "ask" ? ("ask" as const) : ("open" as const),
-      song: typeof msg.song === "string" ? msg.song.slice(0, 120) : undefined,
-      seen: Date.now(),
-    };
-    useJam.setState((s) => ({ lobby: [...s.lobby.filter((l) => l.code !== code), entry].sort((a, b) => b.people - a.people).slice(0, 50) }));
+  browse(on: boolean): Promise<void> {
+    return this.lobby.browse(on);
   }
 
   // ---- a guest ---------------------------------------------------------------------------

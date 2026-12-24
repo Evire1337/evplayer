@@ -1,36 +1,27 @@
-import Hls from "hls.js";
 import type { Track } from "@/types";
 import { currentTrack, nextIndex, prevIndex, shuffledQueue, usePlayer } from "./store";
-import { Listen } from "@/services/lastfm";
-import { resolveStream, streamCandidates, type PlayableStream } from "./streams";
-import { mediaStream } from "@/platform/net";
+import { resolveStream, streamCandidates } from "./streams";
 import { createAudioGraph, type AudioGraph } from "@/audio/graph";
 import { setLevelingTrack } from "@/equalizer/eqAudio";
 import { useEqualizerStore } from "@/equalizer/eqStore";
-import { isPhone } from "@/platform/device";
 import { effectsForNextTrack, useEffects, type EffectsState } from "./effects";
+import { attach, makeDeck, needsSoundGraph, startDeck, unload, type Deck } from "./deck";
+import { Listening } from "./listening";
+import { obeySystemButtons, showInSystem } from "./mediaSession";
 import { similarTracks, songKey } from "./radio";
-import { keeps, useSettings } from "@/settings/store";
-import { HISTORY_AFTER_MS, useHistory } from "@/stats/history";
+import type { PlayerAction, Steer } from "./steer";
+import { useSettings } from "@/settings/store";
 import { currentSource, type PlaySource } from "@/stats/playSource";
-import { recordListen } from "@/stats/listeningStats";
 
-/** a source that has not started playing by then counts as not working */
-const START_TIMEOUT_MS = 20_000;
 /** a song that cannot be played gives way to the next one after this long */
 export const SKIP_BROKEN_AFTER_MS = 500;
 /** this many broken songs in a row stop the player (no internet, a service down) */
 const MAX_FAILED_IN_A_ROW = 5;
 
 // Two <audio> "decks": one plays, the other gets the next song ready shortly before the
-// end, so it starts without a gap (or fades in over the end, with crossfade on). HLS streams
-// go through hls.js, plain files play directly, YouTube songs play from their SoundCloud
-// copy. The OS media controls are wired via the Media Session API.
-
-interface Deck {
-  audio: HTMLAudioElement;
-  hls: Hls | null;
-}
+// end, so it starts without a gap (or fades in over the end, with crossfade on). The decks
+// themselves are in deck.ts, what counts as heard in listening.ts, the system's media controls
+// in mediaSession.ts.
 
 interface Prepared {
   index: number;
@@ -43,47 +34,6 @@ interface Prepared {
 
 /** how long before the end the next song starts loading */
 const PREPARE_BEFORE_MS = 25_000;
-
-/** what the person asked the player to do (handed to a steer before it happens) */
-export type PlayerAction =
-  | { type: "toggle" }
-  | { type: "next" }
-  | { type: "prev"; force: boolean }
-  | { type: "seek"; ms: number }
-  | { type: "playIndex"; index: number }
-  | { type: "playQueue"; tracks: Track[]; startIndex: number }
-  | { type: "add"; track: Track; next: boolean }
-  | { type: "remove"; index: number }
-  | { type: "move"; from: number; to: number }
-  | { type: "clearUpcoming" }
-  | { type: "shuffle" }
-  | { type: "repeat" }
-  /** the song came to its end (or could not be played) and the player would go on */
-  | { type: "ended" };
-
-/** takes an action over (returns true) or lets the player do it as usual */
-export type Steer = (action: PlayerAction) => boolean;
-
-function makeDeck(volume: number): Deck {
-  const audio = new Audio();
-  audio.crossOrigin = "anonymous";
-  audio.preload = "auto";
-  audio.volume = volume;
-  return { audio, hls: null };
-}
-
-/**
- * Whether the sound has to go through the page's sound graph (equalizer, volume levelling,
- * pitch, reverb, crossfade). A phone that uses none of these plays through Android's own
- * audio path, which keeps going smoothly in the background (the graph can crackle there when
- * Android slows the page down). Once wired in, the graph stays until the app restarts.
- */
-function needsSoundGraph(): boolean {
-  if (!isPhone) return true;
-  const eq = useEqualizerStore.getState();
-  const fx = useEffects.getState();
-  return eq.enabled || eq.normalize || fx.reverb || (!fx.linked && fx.pitch !== 0) || useSettings.getState().crossfade > 0;
-}
 
 /** the same songs (in any order: a shuffled queue is still the same list) */
 function sameQueue(a: Track[], b: Track[]): boolean {
@@ -103,20 +53,12 @@ class PlayerEngine {
   private prepared: Prepared | null = null;
   private prepareAbort: AbortController | null = null;
   private transitioning = false;
-  // listening: how much of the current song was actually heard
-  private session = "";
-  private sessionTrack: Track | null = null;
-  private heardMs = 0;
-  private source: PlaySource | null = null;
+  private listening = new Listening();
   private failedInARow = 0;
   private prepareSkip: string | null = null;
   private fadeTimer: ReturnType<typeof setTimeout> | undefined;
   private failedToken = -1;
   private skipTimer: ReturnType<typeof setTimeout> | undefined;
-  private sourceIds = new Set<string>();
-  private lastPos = -1;
-  private counted = false;
-  private scrobble = new Listen();
   private radioBusy = false;
   private playWhenExtended = false;
   /** a restored session starts at this position */
@@ -191,7 +133,7 @@ class PlayerEngine {
       // the queue changed under the prepared song: get the right one ready instead
       if (this.prepared && s.queue !== prev.queue && s.queue[this.prepared.index]?.id !== this.prepared.track.id) this.dropPrepared();
     });
-    this.setupMediaSession();
+    obeySystemButtons(this);
 
     this.graph = createAudioGraph(this.decks.map((d) => d.audio));
     this.graph.setMaster(state.muted ? 0 : state.volume);
@@ -203,7 +145,7 @@ class PlayerEngine {
     useEffects.subscribe(wireIfNeeded);
     useEqualizerStore.subscribe(wireIfNeeded);
     useSettings.subscribe(wireIfNeeded);
-    window.addEventListener("beforeunload", () => this.finishListen());
+    window.addEventListener("beforeunload", () => this.listening.finish());
   }
 
   private listen(deck: Deck): void {
@@ -216,7 +158,7 @@ class PlayerEngine {
       if (!isCur()) return;
       const pos = a.currentTime * 1000;
       usePlayer.setState({ positionMs: pos });
-      this.heard(pos, !a.paused);
+      this.listening.heard(pos, !a.paused, usePlayer.getState().durationMs);
       this.nearEnd(a);
     });
     a.addEventListener("durationchange", () => {
@@ -262,42 +204,6 @@ class PlayerEngine {
     this.graph.apply({ pitchSemitones: fx.linked ? 0 : fx.pitch, reverb: fx.reverb, reverbAmount: fx.reverbAmount });
   }
 
-  // ---- listening ---------------------------------------------------------------------
-
-  private heard(positionMs: number, playing: boolean): void {
-    if (playing && this.lastPos >= 0) {
-      const delta = positionMs - this.lastPos;
-      // ignore seeks: only small forward steps count as listening
-      if (delta > 0 && delta < 3000) this.heardMs += delta;
-    }
-    this.lastPos = positionMs;
-    const track = this.sessionTrack;
-    if (track && playing) this.scrobble.heard(track, this.heardMs, usePlayer.getState().durationMs || track.durationMs);
-    if (track && !this.counted && this.heardMs >= HISTORY_AFTER_MS) {
-      this.counted = true;
-      if (keeps("history")) {
-        // songs added to the queue later are not part of the playlist it was started from
-        const from = this.source && this.sourceIds.has(track.id) ? this.source : null;
-        useHistory.getState().push(track, undefined, from);
-      }
-      recordListen(track, this.session, this.heardMs);
-    }
-  }
-
-  private finishListen(): void {
-    if (this.sessionTrack && this.counted) recordListen(this.sessionTrack, this.session, this.heardMs);
-  }
-
-  private startListen(track: Track): void {
-    this.finishListen();
-    this.session = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    this.sessionTrack = track;
-    this.heardMs = 0;
-    this.lastPos = -1;
-    this.counted = false;
-    this.scrobble = new Listen();
-  }
-
   // ---- queue ---------------------------------------------------------------------------
 
   /**
@@ -306,8 +212,8 @@ class PlayerEngine {
    */
   async playQueue(tracks: Track[], startIndex = 0, source: PlaySource | null = currentSource()): Promise<void> {
     if (tracks.length === 0 || this.steered({ type: "playQueue", tracks, startIndex })) return;
-    this.source = source;
-    this.sourceIds = new Set(source ? tracks.map((t) => t.id) : []);
+    this.listening.source = source;
+    this.listening.sourceIds = new Set(source ? tracks.map((t) => t.id) : []);
     this.resumeAt = 0;
     const { shuffle } = usePlayer.getState();
     const start = tracks[startIndex] ?? tracks[0];
@@ -332,12 +238,11 @@ class PlayerEngine {
       return;
     }
     if (this.steered({ type: "toggle" })) return;
-    if (this.steered({ type: "toggle" })) return;
     if (!sameQueue(s.queue, tracks)) {
       const queue = s.shuffle ? shuffledQueue(tracks, track.id) : tracks;
       usePlayer.setState({ queue, index: s.shuffle ? 0 : index });
-      this.source = currentSource();
-      this.sourceIds = new Set(this.source ? tracks.map((t) => t.id) : []);
+      this.listening.source = currentSource();
+      this.listening.sourceIds = new Set(this.listening.source ? tracks.map((t) => t.id) : []);
       this.dropPrepared();
     }
     this.toggle();
@@ -348,7 +253,7 @@ class PlayerEngine {
     const track = queue[index];
     usePlayer.setState({ queue, index, status: "idle", positionMs, durationMs: track.durationMs });
     this.resumeAt = positionMs > 3000 ? positionMs : 0;
-    this.updateMetadata(track);
+    showInSystem(track);
   }
 
   async playIndex(index: number): Promise<void> {
@@ -473,7 +378,7 @@ class PlayerEngine {
     if (!Number.isFinite(ms)) return;
     const target = Math.max(0, ms);
     this.cur.audio.currentTime = target / 1000;
-    this.lastPos = target;
+    this.listening.jumped(target);
     usePlayer.setState({ positionMs: target });
   }
 
@@ -553,30 +458,14 @@ class PlayerEngine {
 
   /** what happens when a song starts, however it started */
   private begin(track: Track): void {
-    this.startListen(track);
-    this.updateMetadata(track);
+    this.listening.start(track);
+    showInSystem(track);
     if (!this.firstTrack) useEffects.setState(effectsForNextTrack(useEffects.getState()));
     setLevelingTrack(track.id);
     this.firstTrack = false;
     const st = usePlayer.getState();
     // a following player plays someone else's queue: it is theirs to top up
     if (!this.following && st.index >= st.queue.length - 2 && st.repeat === "off" && useSettings.getState().autoplay) void this.extendWithSimilar(false);
-  }
-
-  private attach(deck: Deck, stream: { url: string; hls: boolean }, onFatal: () => void): void {
-    if (stream.hls && Hls.isSupported()) {
-      // a long buffer: in the background (a phone in another app) the page's timers are
-      // slowed down, and with only half a minute buffered the sound ran dry and stuttered
-      const hls = new Hls({ enableWorker: true, maxBufferLength: 120, maxMaxBufferLength: 180, backBufferLength: 20 });
-      deck.hls = hls;
-      hls.loadSource(stream.url);
-      hls.attachMedia(deck.audio);
-      hls.on(Hls.Events.ERROR, (_event, data) => data.fatal && onFatal());
-    } else {
-      // service addresses go through the app's proxy so the sound can pass the equalizer
-      deck.audio.src = mediaStream(stream.url);
-      deck.audio.load();
-    }
   }
 
   private async load(track: Track): Promise<void> {
@@ -587,7 +476,7 @@ class PlayerEngine {
     if (this.transitioning) this.finishTransition();
     this.dropPrepared();
     this.prepareSkip = null;
-    this.unload(this.cur);
+    unload(this.cur);
     usePlayer.setState({ status: "loading", positionMs: 0, durationMs: track.durationMs, error: undefined, route: undefined, quality: undefined });
     this.begin(track);
     try {
@@ -598,13 +487,16 @@ class PlayerEngine {
       for await (const stream of streamCandidates(track, controller.signal)) {
         if (token !== this.loadToken) return;
         try {
-          await this.start(this.cur, stream, token);
+          this.graph.setDeck(this.cur.audio, 1);
+          await startDeck(this.cur, stream, () => this.applyEffects(), () => {
+            if (token === this.loadToken) this.failed("Поток прервался");
+          });
         } catch (error) {
           if (token !== this.loadToken) return;
           if (error instanceof DOMException && error.name === "NotAllowedError") throw error;
           console.warn("[player] this source did not play, trying the next:", error);
           lastError = error;
-          this.unload(this.cur);
+          unload(this.cur);
           continue;
         }
         started = true;
@@ -624,32 +516,6 @@ class PlayerEngine {
       const message = error instanceof DOMException && error.name === "NotSupportedError" ? "Не удалось открыть трек" : error instanceof Error ? error.message : String(error);
       this.failed(message);
     }
-  }
-
-  /** attach a source to a deck and wait until it really plays (or fails, or takes too long) */
-  private start(deck: Deck, stream: PlayableStream, token: number): Promise<void> {
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const settle = (error?: unknown) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        deck.audio.removeEventListener("error", onError);
-        if (error) reject(error);
-        else resolve();
-      };
-      const onError = () => settle(new Error("Не удалось открыть трек"));
-      const timer = setTimeout(() => settle(new Error("Трек слишком долго не начинается")), START_TIMEOUT_MS);
-      deck.audio.addEventListener("error", onError);
-      this.graph.setDeck(deck.audio, 1);
-      // a stream that breaks before it starts: the next source; after: the next song
-      this.attach(deck, stream, () => {
-        if (!settled) settle(new Error("Поток не открылся"));
-        else if (token === this.loadToken) this.failed("Поток прервался");
-      });
-      this.applyEffects();
-      deck.audio.play().then(() => settle(), settle);
-    });
   }
 
   /**
@@ -708,9 +574,9 @@ class PlayerEngine {
       if (stream.via) prepared.route = stream.via.source;
       prepared.quality = stream.quality;
       const deck = this.spare;
-      this.unload(deck);
+      unload(deck);
       this.graph.setDeck(deck.audio, 0);
-      this.attach(deck, stream, () => this.prepared === prepared && this.prepareFailed());
+      attach(deck, stream, () => this.prepared === prepared && this.prepareFailed());
     } catch {
       if (this.prepared === prepared) this.prepared = null;
     }
@@ -729,7 +595,7 @@ class PlayerEngine {
   private dropPrepared(): void {
     this.prepareAbort?.abort();
     this.prepareAbort = null;
-    if (this.prepared && !this.transitioning) this.unload(this.spare);
+    if (this.prepared && !this.transitioning) unload(this.spare);
     this.prepared = null;
   }
 
@@ -761,7 +627,7 @@ class PlayerEngine {
       }, fade * 1000 + 150);
     } else {
       this.graph.setDeck(now.audio, 1);
-      this.unload(old);
+      unload(old);
     }
     usePlayer.setState({ index: prepared.index, status: "playing", positionMs: 0, durationMs: prepared.track.durationMs, error: undefined, route: prepared.route, quality: prepared.quality });
     this.begin(prepared.track);
@@ -773,7 +639,7 @@ class PlayerEngine {
     clearTimeout(this.fadeTimer);
     this.transitioning = false;
     this.graph.setDeck(this.cur.audio, 1);
-    this.unload(this.spare);
+    unload(this.spare);
   }
 
   private applyResume(): void {
@@ -781,37 +647,6 @@ class PlayerEngine {
     const at = this.resumeAt;
     this.resumeAt = 0;
     this.seekTo(at);
-  }
-
-  private unload(deck: Deck): void {
-    if (deck.hls) {
-      deck.hls.destroy();
-      deck.hls = null;
-    }
-    deck.audio.pause();
-    if (deck.audio.getAttribute("src")) {
-      deck.audio.removeAttribute("src");
-      deck.audio.load();
-    }
-  }
-
-  private updateMetadata(track: Track): void {
-    if (!("mediaSession" in navigator)) return;
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: track.title,
-      artist: track.artists.map((a) => a.name).join(", "),
-      artwork: track.artwork && /^https:/.test(track.artwork) ? [{ src: track.artwork, sizes: "500x500" }] : [],
-    });
-  }
-
-  private setupMediaSession(): void {
-    if (!("mediaSession" in navigator)) return;
-    const ms = navigator.mediaSession;
-    ms.setActionHandler("play", () => this.toggle());
-    ms.setActionHandler("pause", () => this.toggle());
-    ms.setActionHandler("nexttrack", () => this.next());
-    ms.setActionHandler("previoustrack", () => this.prev());
-    ms.setActionHandler("seekto", (d) => d.seekTime !== undefined && this.seek(d.seekTime * 1000));
   }
 }
 

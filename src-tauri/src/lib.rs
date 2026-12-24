@@ -3,6 +3,7 @@
 //! JavaScript side (src/platform/tauri.ts) offers them to the app as `window.evplayer`,
 //! the same interface the Electron version had.
 
+mod commands;
 mod diagnostics;
 mod memory;
 // desktop: tray, mini player window, installer updates; phones get stand-ins
@@ -32,6 +33,7 @@ use tauri_plugin_opener::OpenerExt;
 use evplayer_shared::{discord, identity, lastfm, leftovers, library, media_server, migrate, offline, proxy, services, userproxy};
 use library::{AddResult, Library, LocalTrackEdit, LocalTrackRecord, Watcher};
 use offline::{Offline, OfflineEntry};
+use commands::data::{browser_args, clear_cache_dirs, no_cache_flag};
 use overlay::Overlay;
 use tray::Tray;
 
@@ -97,575 +99,6 @@ pub fn quit(app: &AppHandle) {
     app.state::<AppState>().discord.quit();
     app.state::<Overlay>().destroy(app);
     app.exit(0);
-}
-
-// ---- commands -------------------------------------------------------------------------
-
-#[tauri::command]
-async fn soundcloud_client_id(state: tauri::State<'_, AppState>, force: bool) -> Result<String, String> {
-    services::soundcloud_client_id(state.data_dir.clone(), force).await
-}
-
-fn dir_size(path: &std::path::Path) -> u64 {
-    std::fs::read_dir(path)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| match e.file_type() {
-                    Ok(t) if t.is_dir() => dir_size(&e.path()),
-                    _ => e.metadata().map(|m| m.len()).unwrap_or(0),
-                })
-                .sum()
-        })
-        .unwrap_or(0)
-}
-
-/// the "don't keep a cache" setting, as a file so it is known before any window starts
-fn no_cache_flag(app: &AppHandle) -> PathBuf {
-    data_dir(app).join("no-cache")
-}
-
-/// options for the browser engine; every window must get the same ones (WebView2 refuses a
-/// second window with different options)
-pub fn browser_args(app: &AppHandle) -> String {
-    // the first two are what Tauri passes by default; autoplay lets media keys and global
-    // hotkeys start the music while the window is hidden, before any click in it
-    let mut args = String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required");
-    // the main window and the mini player share one page process instead of one each: minimized
-    // with the mini player up, that is one process fewer (~100 MB); a soft limit, the engine may
-    // still start another when it must
-    args.push_str(" --renderer-process-limit=1");
-    // The media flyout of Windows 11 (volume, media keys) names the program that owns the
-    // playing session, and that is the browser engine's process, not ours: without its own id
-    // it is shown as "Unknown app". The engine takes the id from here (see identity.rs for
-    // the name and picture registered under it).
-    #[cfg(windows)]
-    args.push_str(&format!(" --app-user-model-id={}", identity::APP_ID));
-    if let Some(arg) = userproxy::browser_arg() {
-        args.push_str(&arg);
-    }
-    if no_cache_flag(app).exists() {
-        args.push_str(" --disk-cache-size=1");
-    }
-    args
-}
-
-fn clear_cache_dirs(app: &AppHandle) {
-    // files the browser engine holds open stay; everything else goes
-    for d in cache_dirs(app) {
-        if let Ok(rd) = std::fs::read_dir(&d) {
-            for e in rd.flatten() {
-                let p = e.path();
-                let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-            }
-        }
-    }
-}
-
-#[tauri::command]
-fn set_no_cache(app: AppHandle, on: bool) {
-    let flag = no_cache_flag(&app);
-    let _ = std::fs::create_dir_all(data_dir(&app));
-    let _ = if on { std::fs::write(&flag, b"1") } else { std::fs::remove_file(&flag) };
-    if on {
-        clear_cache_dirs(&app);
-    }
-}
-
-fn cache_dirs(app: &AppHandle) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Ok(local) = app.path().app_local_data_dir() {
-        for d in ["Cache", "Code Cache", "GPUCache"] {
-            out.push(local.join("EBWebView").join("Default").join(d));
-        }
-    }
-    if let Ok(cache) = app.path().app_cache_dir() {
-        out.push(cache);
-    }
-    out
-}
-
-#[tauri::command]
-fn cache_size(app: AppHandle) -> Value {
-    let total: u64 = cache_dirs(&app).iter().map(|d| dir_size(d)).sum();
-    serde_json::json!({ "cache": total })
-}
-
-#[tauri::command]
-fn clear_cache(app: AppHandle) {
-    clear_cache_dirs(&app);
-}
-
-#[tauri::command]
-fn open_data_folder(app: AppHandle, state: tauri::State<'_, AppState>) {
-    let _ = app.opener().open_path(state.data_dir.to_string_lossy(), None::<&str>);
-}
-
-/// A second copy of likes and playlists next to the program's data. The page keeps them in
-/// the browser storage, which the system writes to disk with a delay: a program that is
-/// closed, updated or killed right after a change can lose the change. The file is written
-/// at once and is what the page falls back to when the storage turns out older.
-// ---- Last.fm (shared/src/lastfm.rs) ------------------------------------------------------
-
-#[tauri::command]
-fn lastfm_status(state: tauri::State<'_, AppState>) -> lastfm::Status {
-    state.lastfm.status()
-}
-
-#[tauri::command]
-fn lastfm_set_keys(state: tauri::State<'_, AppState>, api_key: String, secret: String) -> Result<(), String> {
-    state.lastfm.set_keys(&api_key, &secret)
-}
-
-/// Last.fm asks in the system browser; the page looks at the status meanwhile
-#[tauri::command]
-fn lastfm_sign_in(app: AppHandle, state: tauri::State<'_, AppState>) {
-    state.lastfm.sign_in(move |url| {
-        let _ = app.opener().open_url(url, None::<&str>);
-    });
-}
-
-#[tauri::command]
-fn lastfm_sign_out(state: tauri::State<'_, AppState>) {
-    state.lastfm.sign_out();
-}
-
-#[tauri::command]
-fn lastfm_playing(state: tauri::State<'_, AppState>, song: lastfm::Song) {
-    state.lastfm.playing(song);
-}
-
-#[tauri::command]
-fn lastfm_heard(state: tauri::State<'_, AppState>, song: lastfm::Song, ago_ms: f64) {
-    state.lastfm.heard(song, std::time::Duration::from_millis(ago_ms.max(0.0) as u64));
-}
-
-/// the proxy address saved for the next start ("" when none)
-#[tauri::command]
-fn proxy_get(state: tauri::State<'_, AppState>) -> String {
-    userproxy::saved(&state.data_dir)
-}
-
-/// saves a proxy address ("" removes it); it is used from the next start
-#[tauri::command]
-fn proxy_set(state: tauri::State<'_, AppState>, address: String) -> Result<(), String> {
-    userproxy::save(&state.data_dir, &address)
-}
-
-#[tauri::command]
-fn library_copy_save(state: tauri::State<'_, AppState>, data: String) -> Result<(), String> {
-    let path = state.data_dir.join("library-copy.json");
-    let tmp = state.data_dir.join("library-copy.json.tmp");
-    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn library_copy_load(state: tauri::State<'_, AppState>) -> Option<String> {
-    std::fs::read_to_string(state.data_dir.join("library-copy.json")).ok()
-}
-
-/// a web page in the system browser (the phone downloads a new APK this way)
-#[tauri::command]
-fn open_url(app: AppHandle, url: String) -> Result<(), String> {
-    if !url.starts_with("https://github.com/Evire1337/evplayer/") {
-        return Err("only EvPlayer's own releases".into());
-    }
-    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn show_window(app: AppHandle) {
-    show_main(&app);
-}
-
-// ---- songs kept offline ------------------------------------------------------------------
-
-#[tauri::command]
-fn offline_list(state: tauri::State<'_, AppState>) -> Vec<OfflineEntry> {
-    state.offline.list()
-}
-
-/// keep one song; progress goes to the page as `offline:progress` (at most a few times a second)
-#[tauri::command]
-async fn offline_download(app: AppHandle, id: String, source: offline::Source) -> Result<OfflineEntry, String> {
-    let offline = app.state::<AppState>().offline.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let last = Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
-        let report = |done: u64, total: u64| {
-            let mut at = last.lock().unwrap();
-            if at.elapsed() >= std::time::Duration::from_millis(250) || (total > 0 && done >= total) {
-                *at = std::time::Instant::now();
-                let _ = app.emit_to(MAIN, "offline:progress", serde_json::json!({ "id": id, "done": done, "total": total }));
-            }
-        };
-        offline.fetch(&id, &source, proxy::is_open_host, &report)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn offline_cancel(state: tauri::State<'_, AppState>, id: String) {
-    state.offline.cancel(&id);
-}
-
-#[tauri::command]
-fn offline_remove(state: tauri::State<'_, AppState>, ids: Vec<String>) {
-    state.offline.remove(&ids);
-}
-
-#[tauri::command]
-fn offline_clear(state: tauri::State<'_, AppState>) {
-    state.offline.clear();
-}
-
-/// copies kept songs into a folder the person picks, as ordinary tagged files (desktop only:
-/// phones have no folder picker here); None when the dialog is closed without a folder
-#[tauri::command]
-async fn offline_export(app: AppHandle, items: Vec<offline::ExportItem>) -> Result<Option<offline::ExportResult>, String> {
-    #[cfg(desktop)]
-    {
-        let offline = app.state::<AppState>().offline.clone();
-        let Some(folder) = app.dialog().file().blocking_pick_folder().and_then(|p| p.into_path().ok()) else { return Ok(None) };
-        tauri::async_runtime::spawn_blocking(move || offline.export(&items, &folder).map(Some)).await.map_err(|e| e.to_string())?
-    }
-    #[cfg(mobile)]
-    {
-        let _ = (app, items);
-        Err("Сохранение в папку пока есть только на компьютере".into())
-    }
-}
-
-#[tauri::command]
-fn offline_open_folder(app: AppHandle, state: tauri::State<'_, AppState>) {
-    let _ = app.opener().open_path(state.offline.folder().to_string_lossy(), None::<&str>);
-}
-
-#[tauri::command]
-fn local_list(state: tauri::State<'_, AppState>) -> Vec<LocalTrackRecord> {
-    state.library.list()
-}
-
-fn add_paths(app: &AppHandle, paths: Vec<PathBuf>) -> AddResult {
-    let state = app.state::<AppState>();
-    let (result, folders) = state.library.add(&paths);
-    if let Some(w) = state.watcher.lock().unwrap().as_ref() {
-        for f in &folders {
-            w.watch(f);
-        }
-    }
-    result
-}
-
-#[tauri::command]
-async fn local_pick(app: AppHandle, kind: String) -> Result<AddResult, String> {
-    let dialog = app.dialog().file();
-    let picked: Vec<PathBuf> = if kind == "folder" {
-        #[cfg(desktop)]
-        {
-            dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).into_iter().collect()
-        }
-        // phones have no folder picker here; files are picked one by one
-        #[cfg(mobile)]
-        {
-            let _ = dialog;
-            Vec::new()
-        }
-    } else {
-        dialog
-            .add_filter("Audio", library::AUDIO_EXTENSIONS)
-            .blocking_pick_files()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|p| p.into_path().ok())
-            .collect()
-    };
-    if picked.is_empty() {
-        return Ok(AddResult { added: vec![], skipped: 0 });
-    }
-    let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || add_paths(&app2, picked)).await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn local_add_paths(app: AppHandle, paths: Vec<String>) -> Result<AddResult, String> {
-    let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    tauri::async_runtime::spawn_blocking(move || add_paths(&app, paths)).await.map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn local_remove(state: tauri::State<'_, AppState>, ids: Vec<String>) {
-    state.library.remove(&ids);
-}
-
-#[tauri::command]
-fn local_reveal(app: AppHandle, state: tauri::State<'_, AppState>, id: String) {
-    if let Some(r) = state.library.get(&id) {
-        let _ = app.opener().reveal_item_in_dir(r.path);
-    }
-}
-
-#[tauri::command]
-fn local_update(state: tauri::State<'_, AppState>, id: String, patch: LocalTrackEdit) -> Option<LocalTrackRecord> {
-    state.library.update(&id, patch)
-}
-
-#[tauri::command]
-fn local_watched_folders(state: tauri::State<'_, AppState>) -> Vec<String> {
-    state.library.folders()
-}
-
-#[tauri::command]
-fn local_unwatch_folder(state: tauri::State<'_, AppState>, folder: String) {
-    state.library.unwatch(&folder);
-    if let Some(w) = state.watcher.lock().unwrap().as_ref() {
-        w.unwatch(&folder);
-    }
-}
-
-#[tauri::command]
-async fn save_text(app: AppHandle, name: String, text: String) -> Result<bool, String> {
-    let dir = app.path().document_dir().ok();
-    let mut dialog = app.dialog().file().set_file_name(&name).add_filter("JSON", &["json"]);
-    if let Some(d) = dir {
-        dialog = dialog.set_directory(d);
-    }
-    let Some(path) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(false) };
-    std::fs::write(path, text).map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-/// a picture made by the page («Итоги года»), saved where the person chooses: the body is the
-/// PNG, the header its suggested name. Phones put it into the gallery instead (MediaBridge.kt)
-#[tauri::command]
-async fn save_png(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<bool, String> {
-    let name = request.headers().get("x-file-name").and_then(|v| v.to_str().ok()).unwrap_or("EvPlayer.png").to_string();
-    let tauri::ipc::InvokeBody::Raw(png) = request.body() else { return Err("нужна картинка".into()) };
-    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("это не PNG".into());
-    }
-    let mut dialog = app.dialog().file().set_file_name(&name).add_filter("PNG", &["png"]);
-    if let Ok(dir) = app.path().picture_dir() {
-        dialog = dialog.set_directory(dir);
-    }
-    let Some(path) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else { return Ok(false) };
-    std::fs::write(path, png).map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-#[tauri::command]
-async fn open_text(app: AppHandle, extensions: Vec<String>) -> Result<Vec<Value>, String> {
-    let ext: Vec<&str> = extensions.iter().map(String::as_str).collect();
-    let files = app.dialog().file().add_filter("Data", &ext).blocking_pick_files().unwrap_or_default();
-    let mut out = Vec::new();
-    for f in files {
-        let Ok(path) = f.into_path() else { continue };
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        out.push(serde_json::json!({ "name": name, "text": text }));
-    }
-    Ok(out)
-}
-
-#[tauri::command]
-fn tray_set_options(app: AppHandle, options: Value) {
-    let tray = app.state::<Tray>();
-    {
-        let mut o = tray.options.lock().unwrap();
-        if let Some(v) = options.get("closeToTray").and_then(Value::as_bool) {
-            o.close_to_tray = v;
-        }
-        if let Some(v) = options.get("minimizeToTray").and_then(Value::as_bool) {
-            o.minimize_to_tray = v;
-        }
-        if let Some(v) = options.get("locale").and_then(Value::as_str) {
-            o.locale = Some(v.to_string());
-        }
-    }
-    tray::rebuild(&app);
-}
-
-#[tauri::command]
-fn tray_update(app: AppHandle, state: tray::TrayUpdate) {
-    tray::update(&app, state);
-}
-
-/// Electron-style key names from the settings to the names the system hotkey library knows
-pub fn accelerator(text: &str) -> String {
-    text.split('+')
-        .map(|part| match part {
-            "," => "Comma",
-            "." => "Period",
-            "/" => "Slash",
-            "\\" => "Backslash",
-            ";" => "Semicolon",
-            "'" => "Quote",
-            "[" => "BracketLeft",
-            "]" => "BracketRight",
-            "-" => "Minus",
-            "=" => "Equal",
-            "`" => "Backquote",
-            "MediaNextTrack" => "MediaTrackNext",
-            "MediaPreviousTrack" => "MediaTrackPrevious",
-            other => other,
-        })
-        .collect::<Vec<_>>()
-        .join("+")
-}
-
-#[tauri::command]
-fn set_global_shortcuts(app: AppHandle, map: BTreeMap<String, String>) -> Vec<String> {
-    // phones have no system-wide keys
-    #[cfg(mobile)]
-    {
-        let _ = (app, map);
-        return Vec::new();
-    }
-    #[cfg(desktop)]
-    set_desktop_shortcuts(app, map)
-}
-
-#[cfg(desktop)]
-fn set_desktop_shortcuts(app: AppHandle, map: BTreeMap<String, String>) -> Vec<String> {
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    let mut failed = Vec::new();
-    for (acc, action) in map {
-        let ok = accelerator(&acc)
-            .parse::<tauri_plugin_global_shortcut::Shortcut>()
-            .ok()
-            .map(|shortcut| {
-                let action = action.clone();
-                gs.on_shortcut(shortcut, move |app, _sc, event| {
-                    if event.state != ShortcutState::Pressed {
-                        return;
-                    }
-                    match action.as_str() {
-                        "showWindow" => show_main(app),
-                        "toggleOverlay" => app.state::<Overlay>().toggle(app),
-                        other => send_command(app, other, None),
-                    }
-                })
-                .is_ok()
-            })
-            .unwrap_or(false);
-        if !ok {
-            failed.push(acc);
-        }
-    }
-    failed
-}
-
-#[tauri::command]
-fn overlay_set_options(app: AppHandle, options: Value) {
-    app.state::<Overlay>().set_options(&app, options);
-}
-
-#[tauri::command]
-fn overlay_toggle(app: AppHandle) {
-    app.state::<Overlay>().toggle(&app);
-}
-
-#[tauri::command]
-fn overlay_hide(app: AppHandle) {
-    app.state::<Overlay>().hide(&app);
-}
-
-#[tauri::command]
-fn overlay_state(app: AppHandle, state: Value) {
-    app.state::<Overlay>().send(&app, state);
-}
-
-#[tauri::command]
-fn overlay_ready(app: AppHandle) {
-    app.state::<Overlay>().resend(&app);
-    let _ = app.emit_to(MAIN, "overlay:ready", ());
-}
-
-#[tauri::command]
-fn overlay_command(app: AppHandle, action: String, value: Option<f64>) {
-    match action.as_str() {
-        "showWindow" => show_main(&app),
-        _ => send_command(&app, &action, value),
-    }
-}
-
-#[tauri::command]
-async fn spotify_sign_in(app: AppHandle, client_id: String) -> Result<Value, String> {
-    let opener = app.clone();
-    let tokens = services::spotify_sign_in(client_id, move |url| {
-        let _ = opener.opener().open_url(url, None::<&str>);
-    })
-    .await?;
-    serde_json::to_value(tokens).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn spotify_refresh(client_id: String, refresh_token: String) -> Result<Value, String> {
-    let tokens = services::spotify_refresh(client_id, refresh_token).await?;
-    serde_json::to_value(tokens).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn soundcloud_sign_in(app: AppHandle, client_id: String, client_secret: String) -> Result<Value, String> {
-    let opener = app.clone();
-    let tokens = services::soundcloud_sign_in(client_id, client_secret, move |url| {
-        let _ = opener.opener().open_url(url, None::<&str>);
-    })
-    .await?;
-    serde_json::to_value(tokens).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn soundcloud_refresh(client_id: String, client_secret: String, refresh_token: String) -> Result<Value, String> {
-    let tokens = services::soundcloud_refresh(client_id, client_secret, refresh_token).await?;
-    serde_json::to_value(tokens).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-fn discord_set(state: tauri::State<'_, AppState>, app_id: Option<String>) {
-    state.discord.set_app_id(app_id);
-}
-
-#[tauri::command]
-fn discord_update(state: tauri::State<'_, AppState>, presence: Option<discord::PresenceState>) {
-    state.discord.update(presence);
-}
-
-#[tauri::command]
-fn discord_status(state: tauri::State<'_, AppState>) -> discord::Status {
-    state.discord.status()
-}
-
-/// the memory and processor time of the app's processes (the diagnostics page)
-#[tauri::command]
-async fn diagnostics_processes(app: AppHandle) -> Vec<diagnostics::ProcessInfo> {
-    let kinds = diagnostics::webview_kinds(&app).await;
-    let mut list = tauri::async_runtime::spawn_blocking(diagnostics::processes).await.unwrap_or_default();
-    for p in &mut list {
-        p.kind = kinds.get(&p.pid).cloned();
-    }
-    list
-}
-
-/// the link the app was started with (evplayer://jam/...), if any
-#[tauri::command]
-fn start_link(app: AppHandle) -> Option<String> {
-    app.deep_link().get_current().ok().flatten()?.first().map(|u| u.to_string())
-}
-
-/// a friend's "Ask to join": let them in or turn them down
-#[tauri::command]
-fn discord_answer(state: tauri::State<'_, AppState>, user_id: String, accept: bool) {
-    state.discord.answer(user_id, accept);
-}
-
-/// the saved state of the Electron version, read once on the first start of this one
-#[tauri::command]
-async fn migrate_electron(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<Option<BTreeMap<String, String>>, String> {
-    let from = state.data_dir.clone();
-    let scratch = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || migrate::read_electron_storage(&from, &scratch)).await.map_err(|e| e.to_string())
 }
 
 // ---- start ----------------------------------------------------------------------------
@@ -761,61 +194,61 @@ pub fn run() {
         .manage(Tray::default())
         .manage(updates::Updates::default())
         .invoke_handler(tauri::generate_handler![
-            soundcloud_client_id,
-            cache_size,
-            clear_cache,
-            set_no_cache,
-            open_data_folder,
-            library_copy_save,
-            lastfm_status,
-            lastfm_set_keys,
-            lastfm_sign_in,
-            lastfm_sign_out,
-            lastfm_playing,
-            lastfm_heard,
-            proxy_get,
-            proxy_set,
-            library_copy_load,
-            show_window,
-            open_url,
-            local_list,
-            offline_list,
-            offline_download,
-            offline_cancel,
-            offline_remove,
-            offline_clear,
-            offline_open_folder,
-            offline_export,
-            local_pick,
-            local_add_paths,
-            local_remove,
-            local_reveal,
-            local_update,
-            local_watched_folders,
-            local_unwatch_folder,
-            save_text,
-            save_png,
-            open_text,
-            tray_set_options,
-            tray_update,
-            set_global_shortcuts,
-            overlay_set_options,
-            overlay_toggle,
-            overlay_hide,
-            overlay_state,
-            overlay_ready,
-            overlay_command,
-            spotify_sign_in,
-            spotify_refresh,
-            soundcloud_sign_in,
-            soundcloud_refresh,
-            discord_set,
-            discord_update,
-            discord_status,
-            discord_answer,
-            start_link,
-            diagnostics_processes,
-            migrate_electron,
+            commands::data::soundcloud_client_id,
+            commands::data::cache_size,
+            commands::data::clear_cache,
+            commands::data::set_no_cache,
+            commands::data::open_data_folder,
+            commands::data::library_copy_save,
+            commands::data::lastfm_status,
+            commands::data::lastfm_set_keys,
+            commands::data::lastfm_sign_in,
+            commands::data::lastfm_sign_out,
+            commands::data::lastfm_playing,
+            commands::data::lastfm_heard,
+            commands::data::proxy_get,
+            commands::data::proxy_set,
+            commands::data::library_copy_load,
+            commands::data::show_window,
+            commands::data::open_url,
+            commands::files::local_list,
+            commands::files::offline_list,
+            commands::files::offline_download,
+            commands::files::offline_cancel,
+            commands::files::offline_remove,
+            commands::files::offline_clear,
+            commands::files::offline_open_folder,
+            commands::files::offline_export,
+            commands::files::local_pick,
+            commands::files::local_add_paths,
+            commands::files::local_remove,
+            commands::files::local_reveal,
+            commands::files::local_update,
+            commands::files::local_watched_folders,
+            commands::files::local_unwatch_folder,
+            commands::files::save_text,
+            commands::files::save_png,
+            commands::files::open_text,
+            commands::desktop::tray_set_options,
+            commands::desktop::tray_update,
+            commands::desktop::set_global_shortcuts,
+            commands::desktop::overlay_set_options,
+            commands::desktop::overlay_toggle,
+            commands::desktop::overlay_hide,
+            commands::desktop::overlay_state,
+            commands::desktop::overlay_ready,
+            commands::desktop::overlay_command,
+            commands::accounts::spotify_sign_in,
+            commands::accounts::spotify_refresh,
+            commands::accounts::soundcloud_sign_in,
+            commands::accounts::soundcloud_refresh,
+            commands::accounts::discord_set,
+            commands::accounts::discord_update,
+            commands::accounts::discord_status,
+            commands::accounts::discord_answer,
+            commands::accounts::start_link,
+            commands::accounts::diagnostics_processes,
+            commands::accounts::migrate_electron,
             updates::updates_get,
             updates::updates_check,
             updates::updates_install,
@@ -884,15 +317,3 @@ pub fn run() {
         });
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn accelerators() {
-        assert_eq!(super::accelerator("Ctrl+Shift+L"), "Ctrl+Shift+L");
-        assert_eq!(super::accelerator("Ctrl+,"), "Ctrl+Comma");
-        assert_eq!(super::accelerator("MediaNextTrack"), "MediaTrackNext");
-        for a in ["Ctrl+Shift+L", "Alt+Right", "MediaPlayPause", "Ctrl+num5", "F7", "Ctrl+Alt+Space"] {
-            assert!(super::accelerator(a).parse::<tauri_plugin_global_shortcut::Shortcut>().is_ok(), "{a}");
-        }
-    }
-}
