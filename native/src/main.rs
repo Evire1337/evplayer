@@ -3,7 +3,7 @@
 //! lays it out), sound decoded and mixed here and played through WASAPI, the music services
 //! asked directly. The parts of src-tauri that never needed the browser (offline copies,
 //! local files, Discord, the services' sign-ins) are compiled in from there unchanged, so
-//! both builds keep one copy of them. "Дорожки" (song splitting) is not part of this build.
+//! both builds keep one copy of them.
 
 // the shared modules of src-tauri, as they are
 #[path = "../../src-tauri/src/discord.rs"]
@@ -11,6 +11,8 @@
 pub mod discord;
 #[path = "../../src-tauri/src/identity.rs"]
 pub mod identity;
+#[path = "../../src-tauri/src/leftovers.rs"]
+pub mod leftovers;
 #[path = "../../src-tauri/src/library.rs"]
 #[allow(dead_code)]
 pub mod library;
@@ -29,8 +31,6 @@ pub mod proxy;
 #[path = "../../src-tauri/src/services.rs"]
 #[allow(dead_code)]
 pub mod services_shared;
-#[path = "stems_stub.rs"]
-pub mod stems;
 #[path = "../../src-tauri/src/userproxy.rs"]
 #[allow(dead_code)]
 pub mod userproxy;
@@ -64,7 +64,7 @@ pub mod ui;
 use std::path::PathBuf;
 
 /// %APPDATA%\EvPlayer: the folder the Tauri and Electron versions use, so local files,
-/// downloads, split songs and the services' ids carry over as they are
+/// downloads and the services' ids carry over as they are
 pub fn data_dir() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("EvPlayer")
 }
@@ -107,6 +107,8 @@ fn main() {
     let dev_copy = std::env::var_os("EVPLAYER_DEV_COPY").is_some();
     if !snapshot && !dev_copy {
         identity::register(&dir);
+        // the song splitter of the versions before is gone: so is what it kept on the disk
+        leftovers::remove_in_background(&dir);
     }
     let event_loop = match winit::event_loop::EventLoop::<events::Event>::with_user_event().build() {
         Ok(el) => el,

@@ -1,8 +1,5 @@
-import { createMeters, type BandMeters } from "./meters";
-import { createSoundMixer, FLAT, isFlat, type MixerLevels, type SoundMixerStage } from "./soundMixer";
 import { makeImpulse } from "./impulse";
 import { semitonesToRatio } from "./pitch";
-import { pitchCompensation } from "@/stems/pcm";
 import { createEqBus } from "@/equalizer/eqAudio";
 import { isPhone } from "@/platform/device";
 
@@ -26,17 +23,6 @@ export interface EffectSettings {
   reverbAmount: number;
 }
 
-/** what the page holds of the split tracks' player (see stems/player.ts) */
-export interface StemSink {
-  port: MessagePort;
-  /** the levels of the four tracks (vocals, drums, bass, other) */
-  setGains: (values: number[]) => void;
-  /** the sound graph's clock, in seconds */
-  now: () => number;
-  /** takes the player out of the graph and lets its memory go */
-  dispose: () => void;
-}
-
 class AudioGraph {
   private ctx: AudioContext | null = null;
   private shifter: AudioWorkletNode | null = null;
@@ -54,22 +40,7 @@ class AudioGraph {
   private building: Promise<void> | null = null;
   private pending: EffectSettings = { pitchSemitones: 0, reverb: false, reverbAmount: 0.5 };
   private gains = new Map<HTMLAudioElement, GainNode>();
-  /** a deck's switch: shut while the four split tracks play in its place */
-  private gates = new Map<HTMLAudioElement, GainNode>();
-  /** the player of the four split tracks (one node, four pairs of channels), made once and kept until let go */
-  private stem: StemSink | null = null;
-  private stemBuilding: Promise<StemSink | null> | null = null;
-  /** the levels of the four tracks, kept for a player that is not made yet */
-  private stemLevels: number[] = [1, 1, 1, 1];
-  /** semitones the shifter adds so a slower or faster song keeps its pitch (the tracks play like a record) */
-  private stemPitch = 0;
   private pendingGain = new Map<HTMLAudioElement, number>();
-  /** the decks meet here, before the vocal cut and everything else */
-  private deckBus: GainNode | null = null;
-  private mixer: SoundMixerStage | null = null;
-  private mixerOn = false;
-  private pendingMixer: MixerLevels = FLAT;
-  private meters: BandMeters | null = null;
   /** the volume knob, last in the chain: some systems (WebKitGTK on Linux) ignore the element's own volume once its sound goes through the graph, so 0 still played */
   private master: GainNode | null = null;
   private pendingMaster = 1;
@@ -100,15 +71,11 @@ class AudioGraph {
 
       const mix = ctx.createGain();
       const post = ctx.createGain();
-      const deckBus = ctx.createGain();
-      deckBus.connect(mix);
       for (const audio of this.decks) {
         const gain = ctx.createGain();
         gain.gain.value = this.pendingGain.get(audio) ?? 1;
-        const gate = ctx.createGain();
-        ctx.createMediaElementSource(audio).connect(gain).connect(gate).connect(deckBus);
+        ctx.createMediaElementSource(audio).connect(gain).connect(mix);
         this.gains.set(audio, gain);
-        this.gates.set(audio, gate);
         audio.addEventListener("play", this.onPlay);
         audio.addEventListener("pause", this.onPause);
         audio.addEventListener("ended", this.onPause);
@@ -123,7 +90,6 @@ class AudioGraph {
       for (const audio of this.decks) audio.volume = 1;
 
       this.ctx = ctx;
-      this.deckBus = deckBus;
       this.master = master;
       this.mix = mix;
       this.post = post;
@@ -132,7 +98,6 @@ class AudioGraph {
       this.dry = dry;
       this.wet = wet;
       this.write(this.pending);
-      this.setMixer(this.pendingMixer);
     })();
     return this.building;
   }
@@ -140,47 +105,13 @@ class AudioGraph {
   private write(fx: EffectSettings): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    const ratio = semitonesToRatio(fx.pitchSemitones + this.stemPitch);
+    const ratio = semitonesToRatio(fx.pitchSemitones);
     this.shifter!.parameters.get("ratio")!.setTargetAtTime(ratio, now, 0.02);
     this.wireShifter(Math.abs(ratio - 1) > 1e-4);
     const amount = fx.reverb ? Math.min(1, Math.max(0, fx.reverbAmount)) : 0;
     this.wireReverb(amount > 0);
     this.wet!.gain.setTargetAtTime(amount * 0.9, now, 0.05);
     this.dry!.gain.setTargetAtTime(1 - amount * 0.35, now, 0.05);
-  }
-
-  /** taps that show what each part of the song carries (for the "Дорожки" page); null until the graph runs */
-  openMeters(): BandMeters | null {
-    if (!this.ctx || !this.deckBus) return null;
-    this.meters ??= createMeters(this.ctx, this.deckBus);
-    return this.meters;
-  }
-
-  closeMeters(): void {
-    this.meters?.dispose();
-    this.meters = null;
-  }
-
-  /** the voice, bass and width levels of every song (audio/soundMixer.ts); costs nothing while all are 100% */
-  setMixer(levels: MixerLevels): void {
-    this.pendingMixer = levels;
-    if (!this.ctx || !this.deckBus || !this.mix) return;
-    const on = !isFlat(levels);
-    if (on) {
-      this.mixer ??= createSoundMixer(this.ctx);
-      this.mixer.setLevels(levels);
-    }
-    if (on === this.mixerOn) return;
-    this.mixerOn = on;
-    if (on && this.mixer) {
-      this.deckBus.disconnect(this.mix);
-      this.deckBus.connect(this.mixer.input);
-      this.mixer.output.connect(this.mix);
-    } else if (this.mixer) {
-      this.deckBus.disconnect(this.mixer.input);
-      this.mixer.output.disconnect(this.mix);
-      this.deckBus.connect(this.mix);
-    }
   }
 
   private wireShifter(on: boolean): void {
@@ -254,79 +185,6 @@ class AudioGraph {
   /** can decks be faded against each other right now */
   get canFade(): boolean {
     return this.ctx !== null && this.ctx.state === "running";
-  }
-
-  /** shuts or opens a deck's sound without touching its level (the split tracks play instead) */
-  setDeckMuted(audio: HTMLAudioElement, muted: boolean): void {
-    const gate = this.gates.get(audio);
-    if (gate && this.ctx) gate.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.01);
-  }
-
-  /**
-   * The player of the split tracks, made on first ask. Its four tracks join the decks at the
-   * deck bus, each with its own level. null while the graph is not running or if the browser
-   * would not take the worklet.
-   */
-  openStemSink(): Promise<StemSink | null> {
-    if (this.stem) return Promise.resolve(this.stem);
-    this.stemBuilding ??= (async () => {
-      const ctx = this.ctx;
-      const bus = this.deckBus;
-      if (!ctx || !bus) return null;
-      try {
-        await ctx.audioWorklet.addModule("./worklets/stem-player.js");
-      } catch {
-        return null;
-      }
-      const node = new AudioWorkletNode(ctx, "evplayer-stem-player", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [8] });
-      const splitter = ctx.createChannelSplitter(8);
-      node.connect(splitter);
-      const gains: GainNode[] = [];
-      const mergers: ChannelMergerNode[] = [];
-      for (let i = 0; i < 4; i++) {
-        const merger = ctx.createChannelMerger(2);
-        splitter.connect(merger, i * 2, 0);
-        splitter.connect(merger, i * 2 + 1, 1);
-        const gain = ctx.createGain();
-        gain.gain.value = this.stemLevels[i] ?? 0;
-        merger.connect(gain).connect(bus);
-        gains.push(gain);
-        mergers.push(merger);
-      }
-      const sink: StemSink = {
-        port: node.port,
-        setGains: (values) => {
-          this.stemLevels = values.slice(0, 4);
-          gains.forEach((g, i) => g.gain.setTargetAtTime(values[i] ?? 0, ctx.currentTime, 0.02));
-        },
-        now: () => ctx.currentTime,
-        dispose: () => {
-          node.port.onmessage = null;
-          node.port.postMessage({ type: "reset" });
-          node.disconnect();
-          splitter.disconnect();
-          for (const m of mergers) m.disconnect();
-          for (const g of gains) g.disconnect();
-          if (this.stem === sink) this.stem = null;
-          this.stemBuilding = null;
-          this.setStemSpeed(1, false);
-        },
-      };
-      this.stem = sink;
-      return sink;
-    })();
-    return this.stemBuilding;
-  }
-
-  /**
-   * The tracks play at the deck's speed like a record, so the pitch moves with it; where the
-   * deck keeps the pitch (the speed is not linked to it), the shifter takes that back.
-   */
-  setStemSpeed(rate: number, preservesPitch: boolean): void {
-    const semitones = pitchCompensation(rate, preservesPitch);
-    if (Math.abs(semitones - this.stemPitch) < 1e-9) return;
-    this.stemPitch = semitones;
-    this.write(this.pending);
   }
 
   /** the volume (0 to 1; 0 when muted) */

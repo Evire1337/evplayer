@@ -57,6 +57,7 @@ src-tauri/              нативная часть (Rust)
   src/discord.rs        статус в Discord (RPC), «Попросить присоединиться»
   src/overlay.rs, tray.rs, updates.rs   мини-плеер, трей, автообновление (только ПК)
   src/memory.rs, diagnostics.rs         память и процессы WebView2
+  src/leftovers.rs      убирает с диска файлы функций, которых больше нет
   src/mobile/mod.rs     заглушки для телефона с теми же именами, что у ПК-модулей
   tauri.conf.json       окно, CSP, схема evplayer://, ключ обновлений
   capabilities/         что страницам разрешено из API Tauri

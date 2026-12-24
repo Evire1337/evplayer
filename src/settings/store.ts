@@ -1,6 +1,3 @@
-import type { MixKey } from "@/audio/soundMixer";
-import type { Part, StemFaders } from "@/stems/model";
-import type { CustomStemPreset } from "@/stems/presets";
 import type { Language } from "@/i18n/lang";
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
@@ -71,22 +68,6 @@ export interface SettingsState {
   resumeOnStart: boolean;
   /** pause when headphones are unplugged or the output device changes */
   pauseOnDeviceChange: boolean;
-  /** the sound mixer, for every song (audio/soundMixer.ts): levels of the voice, the bass and the stereo width, 1 = as recorded */
-  mixVoice: number;
-  mixBass: number;
-  mixWidth: number;
-  /** switched off in the mixer, and the one that plays alone */
-  mixMuted: MixKey[];
-  mixSolo: MixKey | null;
-  /** the neural splitter of "Дорожки" (stems.rs): nothing is loaded while it is off */
-  stemsOn: boolean;
-  /** what the split songs may take on disk, in MB */
-  stemsCacheMb: number;
-  stemFaders: StemFaders;
-  stemMuted: Part[];
-  stemSolo: Part | null;
-  /** the user's own quick settings of "Дорожки" */
-  stemPresets: CustomStemPreset[];
   /** double click on a track plays it, single click only selects */
   doubleClickToPlay: boolean;
   // appearance
@@ -178,17 +159,6 @@ const DEFAULTS = {
   crossfade: 0,
   resumeOnStart: true,
   pauseOnDeviceChange: true,
-  mixVoice: 1,
-  mixBass: 1,
-  mixWidth: 1,
-  mixMuted: [] as MixKey[],
-  mixSolo: null as MixKey | null,
-  stemsOn: false,
-  stemsCacheMb: 2000,
-  stemFaders: { vocals: 1, drums: 1, bass: 1, other: 1 } as StemFaders,
-  stemMuted: [] as Part[],
-  stemSolo: null as Part | null,
-  stemPresets: [] as CustomStemPreset[],
   doubleClickToPlay: false,
   animatedBackdrop: true,
   coverGlow: true,
@@ -238,6 +208,18 @@ const DEFAULTS = {
   discordStatusShows: "song" as DiscordStatusShows,
 };
 
+/** settings of the removed "Дорожки" page, still in the storage of those who had it */
+const RETIRED = ["mixVoice", "mixBass", "mixWidth", "mixMuted", "mixSolo", "stemsOn", "stemsCacheMb", "stemFaders", "stemMuted", "stemSolo", "stemPresets"];
+
+/**
+ * The saved settings over the defaults, without the retired ones. The saved version stays 1:
+ * an older copy of the app would drop every setting of a version it does not know.
+ */
+export function mergeSettings(saved: unknown, current: SettingsState): SettingsState {
+  const kept = Object.entries((saved ?? {}) as Partial<SettingsState>).filter(([key]) => !RETIRED.includes(key));
+  return { ...current, ...Object.fromEntries(kept) };
+}
+
 export const useSettings = create<SettingsState>()(
   persist(
     (set) => ({
@@ -245,7 +227,7 @@ export const useSettings = create<SettingsState>()(
       set: (patch) => set(patch),
       reset: () => set(DEFAULTS),
     }),
-    { name: "evplayer.settings.v1", storage: createJSONStorage(() => localStorage), version: 1 },
+    { name: "evplayer.settings.v1", storage: createJSONStorage(() => localStorage), version: 1, merge: mergeSettings },
   ),
 );
 

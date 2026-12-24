@@ -1,8 +1,3 @@
-import { FLAT, effectiveLevels, isFlat, type MixerLevels, type MixKey } from "@/audio/soundMixer";
-import type { BandMeters } from "@/audio/meters";
-import { StemPlayer } from "@/stems/player";
-import { stemGains } from "@/stems/model";
-import { useStems } from "@/stems/store";
 import Hls from "hls.js";
 import type { Track } from "@/types";
 import { currentTrack, nextIndex, prevIndex, shuffledQueue, usePlayer } from "./store";
@@ -86,15 +81,7 @@ function needsSoundGraph(): boolean {
   if (!isPhone) return true;
   const eq = useEqualizerStore.getState();
   const fx = useEffects.getState();
-  return eq.enabled || eq.normalize || fx.reverb || (!fx.linked && fx.pitch !== 0) || useSettings.getState().crossfade > 0 || !isFlat(mixerLevels());
-}
-
-type MixerSettings = { mixVoice: number; mixBass: number; mixWidth: number; mixMuted: MixKey[]; mixSolo: MixKey | null };
-
-function mixerLevels(s: MixerSettings = useSettings.getState()): MixerLevels {
-  // the split tracks are the mixer then: nothing is cut from them a second time
-  if (useStems.getState().engaged) return FLAT;
-  return effectiveLevels({ voice: s.mixVoice, bass: s.mixBass, width: s.mixWidth }, s.mixMuted, s.mixSolo);
+  return eq.enabled || eq.normalize || fx.reverb || (!fx.linked && fx.pitch !== 0) || useSettings.getState().crossfade > 0;
 }
 
 /** the same songs (in any order: a shuffled queue is still the same list) */
@@ -110,7 +97,6 @@ class PlayerEngine {
   private loadAbort: AbortController | null = null;
   private loadToken = 0;
   private graph: AudioGraph;
-  private stemPlayer: StemPlayer | null = null;
   private firstTrack = true;
   // the next song, waiting on the other deck
   private prepared: Prepared | null = null;
@@ -181,45 +167,6 @@ class PlayerEngine {
     return this.graph.active;
   }
 
-  /** the four split tracks of the song `key` play in place of the deck's sound; false if they cannot */
-  engageStems(key: string, complete: () => boolean = () => true): boolean {
-    // the sound graph is built a moment after the first song starts: wait for it, do not give up
-    if (!this.graph.active) {
-      this.graph.resume();
-      void this.graph.ensure().then(() => useStems.setState((st) => ({ tick: st.tick + 1 })));
-      return false;
-    }
-    this.stemPlayer ??= new StemPlayer(this.graph);
-    const s = useSettings.getState();
-    const ok = this.stemPlayer.engage(this.cur.audio, key, stemGains(s.stemFaders, s.stemMuted, s.stemSolo), () => {
-      // the tracks did not start: the deck is heard, and this song is left as it is
-      useStems.setState((st) => ({ engaged: null, broken: { ...st.broken, [key]: true } }));
-    }, complete);
-    useStems.setState((st) => ({ engaged: ok ? key : null, broken: ok ? st.broken : { ...st.broken, [key]: true } }));
-    if (!ok) console.warn("[stems] the tracks could not be played, the song plays as it is");
-    return ok;
-  }
-
-  /** the deck's own sound again; `drop` also lets the four elements and their graph nodes go */
-  releaseStems(drop = false): void {
-    this.stemPlayer?.release(drop);
-    if (drop) this.stemPlayer = null;
-    if (useStems.getState().engaged) useStems.setState({ engaged: null });
-  }
-
-  setStemGains(gains: number[]): void {
-    this.stemPlayer?.setGains(gains);
-  }
-
-  /** taps on the song's parts for the "Дорожки" page; null while the sound graph is not running */
-  openMeters(): BandMeters | null {
-    return this.graph.openMeters();
-  }
-
-  closeMeters(): void {
-    this.graph.closeMeters();
-  }
-
   /** the element that is playing (for code that only needs to read it) */
   get audio(): HTMLAudioElement {
     return this.cur.audio;
@@ -247,14 +194,6 @@ class PlayerEngine {
     this.graph = createAudioGraph(this.decks.map((d) => d.audio));
     this.graph.setMaster(state.muted ? 0 : state.volume);
     useEffects.subscribe((fx) => this.applyEffects(fx));
-    // the mixer is a setting for every song, not an effect that resets with the track
-    this.graph.setMixer(mixerLevels());
-    useStems.subscribe((s, prev) => {
-      if (s.engaged !== prev.engaged) this.graph.setMixer(mixerLevels());
-    });
-    useSettings.subscribe((s, prev) => {
-      if (s.mixVoice !== prev.mixVoice || s.mixBass !== prev.mixBass || s.mixWidth !== prev.mixWidth || s.mixMuted !== prev.mixMuted || s.mixSolo !== prev.mixSolo) this.graph.setMixer(mixerLevels(s));
-    });
     // something that needs the sound graph was switched on while music plays: wire it in now
     const wireIfNeeded = () => {
       if (!this.graph.active && needsSoundGraph() && this.decks.some((d) => !d.audio.paused)) this.graph.resume();
@@ -319,8 +258,6 @@ class PlayerEngine {
       audio.preservesPitch = !fx.linked;
     }
     this.graph.apply({ pitchSemitones: fx.linked ? 0 : fx.pitch, reverb: fx.reverb, reverbAmount: fx.reverbAmount });
-    // the split tracks follow the speed, and the shifter keeps their pitch where the deck does
-    this.stemPlayer?.updateSpeed();
   }
 
   // ---- listening ---------------------------------------------------------------------
@@ -646,7 +583,6 @@ class PlayerEngine {
     if (this.transitioning) this.finishTransition();
     this.dropPrepared();
     this.prepareSkip = null;
-    this.releaseStems();
     this.unload(this.cur);
     usePlayer.setState({ status: "loading", positionMs: 0, durationMs: track.durationMs, error: undefined, route: undefined, quality: undefined });
     this.begin(track);
@@ -803,7 +739,6 @@ class PlayerEngine {
       this.advance(false);
       return;
     }
-    this.releaseStems();
     const old = this.cur;
     this.active = 1 - this.active;
     const now = this.cur;
