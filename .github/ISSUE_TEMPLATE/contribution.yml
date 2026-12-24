@@ -1,53 +1,52 @@
-name: "Вклад: что добавлено"
-description: Запись о том, что вы добавили в проект своим pull request
-title: "Вклад: "
+name: "Contribution"
+description: A record of what you added to the project with your pull request
+title: "Contribution: "
 labels: ["вклад"]
 body:
   - type: markdown
     attributes:
       value: |
-        Такой issue открывается к каждому pull request стороннего участника. Автор проверяет pull request вручную и закрывает этот issue, когда изменения приняты. Правила — в [CONTRIBUTING.md](https://github.com/Evire1337/evplayer/blob/tauri/CONTRIBUTING.md).
+        Open this issue together with your pull request. The author reviews the pull request by hand and closes this issue when the change is merged. The rules are in [CONTRIBUTING.md](https://github.com/Evire1337/evplayer/blob/native/rust/CONTRIBUTING.md). You can write in English or Russian.
   - type: input
     id: pr
     attributes:
       label: Pull request
-      description: Ссылка на ваш pull request в ветку tauri
+      description: A link to your pull request against native/rust
       placeholder: https://github.com/Evire1337/evplayer/pull/…
     validations:
       required: true
   - type: textarea
     id: what
     attributes:
-      label: Что добавлено
-      description: Что изменится для пользователя, простыми словами
+      label: What was added
+      description: What changes for the user, in plain words
     validations:
       required: true
   - type: dropdown
     id: kind
     attributes:
-      label: Что это
+      label: Kind
       options:
-        - Новая функция
-        - Исправление ошибки
-        - Улучшение того, что есть
-        - Документация
-        - Сборка или CI
+        - New feature
+        - Bug fix
+        - Improvement
+        - Documentation
+        - Build or CI
     validations:
       required: true
   - type: checkboxes
     id: areas
     attributes:
-      label: Какие части затронуты
+      label: Parts it touches
       options:
-        - label: Интерфейс (src/pages, src/ui)
-        - label: Плеер и звук (src/player, src/audio, src/equalizer)
-        - label: Сервисы и импорт (src/services, src/library)
-        - label: Слушать вместе (src/jam)
-        - label: Rust-часть (src-tauri/src)
-        - label: Android (src-tauri/gen/android)
-        - label: Сборка, CI, документация
+        - label: Windows player (native)
+        - label: Linux and Android interface (src)
+        - label: Linux and Android shell (src-tauri)
+        - label: Android code (src-tauri/gen/android)
+        - label: Code both players use (shared)
+        - label: Build, CI, documentation
   - type: textarea
     id: tested
     attributes:
-      label: Как проверено
-      description: Системы, шаги, тесты
+      label: How it was checked
+      description: Systems, steps, tests

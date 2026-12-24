@@ -194,7 +194,7 @@ pnpm tauri android build --apk    # Android
 
 ## Contributing
 
-Found a bug or have an idea? [Open an issue](https://github.com/Evire1337/evplayer/issues/new/choose). To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md); how the code is organized is in [AGENTS.md](AGENTS.md) (both in Russian). News is on [Telegram](https://t.me/evvplayer).
+Found a bug or have an idea? [Open an issue](https://github.com/Evire1337/evplayer/issues/new/choose). To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md); how the code is organized is in [AGENTS.md](AGENTS.md) (in Russian). News is on [Telegram](https://t.me/evvplayer).
 
 <a href="https://star-history.com/#Evire1337/evplayer&Date">
   <img src="https://api.star-history.com/svg?repos=Evire1337/evplayer&type=Date&theme=dark" alt="Star history" width="600" />

@@ -1,26 +1,25 @@
-<!-- Pull request делается в ветку native/rust. Правила — в CONTRIBUTING.md, устройство кода — в AGENTS.md. -->
+<!-- Open pull requests against native/rust. The rules are in CONTRIBUTING.md, how the code is organized is in AGENTS.md. English or Russian, as you like. -->
 
-## Что добавлено или исправлено
+## What changes
 
-<!-- Что изменится для пользователя, простыми словами. -->
+<!-- What is different for the user, in plain words. -->
 
-## Зачем
+## Why
 
-<!-- Какую проблему решает. Ссылка на issue или задачу, если есть: Closes #… -->
+<!-- The problem it solves. Link the issue if there is one: Closes #… -->
 
-## Как проверено
+## How it was checked
 
-<!-- Системы (Windows / Linux / Android), шаги, новые тесты. -->
+<!-- Systems (Windows / Linux / Android), steps, new tests. -->
 
-- [ ] `pnpm typecheck`
-- [ ] `pnpm test`
-- [ ] `cargo test` (если менялся Rust)
-- [ ] проверено вручную в `pnpm dev`
+- [ ] `pnpm typecheck` and `pnpm test` (if `src/` or `shared/` changed)
+- [ ] `cargo test` in the folders that changed (`native`, `shared`, `src-tauri`)
+- [ ] tried in the running app
 
-## Скриншоты или видео
+## Screenshots or video
 
-<!-- Если меняется внешний вид. Иначе удалите раздел. -->
+<!-- If the look changes. Otherwise delete this section. -->
 
-## Issue «вклад»
+## Contribution issue
 
-<!-- Для сторонних участников: ссылка на issue с меткой «вклад», где описано, что добавлено. -->
+<!-- For outside contributors: a link to the issue labelled "вклад" that says what was added. -->

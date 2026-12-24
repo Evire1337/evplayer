@@ -1,97 +1,103 @@
-# Как участвовать в EvPlayer
+# Contributing to EvPlayer
 
-Спасибо, что хотите помочь. Здесь описано, как ведутся задачи и как прислать изменения. Как устроен код, как его писать и тестировать — в [AGENTS.md](AGENTS.md). Его же стоит дать своему ИИ-ассистенту перед работой.
+Thank you for wanting to help. This page explains how to report a problem and how to send a change. How the code is organized, written and tested is in [AGENTS.md](AGENTS.md) (in Russian). If you work with an AI assistant, give it that file first.
 
-## Задачи: доска «EvPlayer»
+You can write issues and pull requests in English or Russian.
 
-Все задачи ведутся на доске [github.com/users/Evire1337/projects/2](https://github.com/users/Evire1337/projects/2). Доску ведёт автор проекта (и его ИИ-ассистент).
+## Bugs and ideas
 
-**Каждая задача — карточка с названием и описанием.**
-- **Название** — коротко, что должно получиться для пользователя, с областью в начале: `Jam: после выхода из сессии музыка играет дальше`, `Android: виджет средней высоты`.
-- **Описание** — что сейчас не так или чего не хватает, что должно быть в итоге, как проверить. Для ошибки — как её повторить и на какой системе.
+[Open an issue](https://github.com/Evire1337/evplayer/issues/new/choose).
 
-**Статус** — колонка доски:
+- **A bug:** what happens, what you expected, how to repeat it, your system (Windows, Linux or Android) and the EvPlayer version from **Settings → About**.
+- **An idea:** what is missing and what it would let you do.
 
-| Статус | Когда |
-|---|---|
-| **Todo** | задача записана, работа не начата |
-| **In Progress** | над задачей работают; сюда же — сделано, но ещё не проверено на деле |
-| **Done** | сделано и проверено |
+Before you start on something large, open an issue and ask. The author may already be working on it, or may have a reason not to add it.
 
-**Категория** — поле «Категория», у каждой карточки одна из двух:
+## Sending a change
 
-| Категория | Что сюда | Примеры |
-|---|---|---|
-| **Нововведение** | то, что решено сделать и делается или уже сделано: новые функции, исправления, улучшения, сборка и CI | «Android: уведомление плеера не пропадает», «Диагностика: что сколько ест ОЗУ и ЦП» |
-| **What is wanted** | пожелания и идеи, за которые ещё не взялись: «было бы хорошо», просьбы пользователей, мысли на потом | «Импорт из Apple Music», «Тема оформления на выбор» |
+Only the author can push to this repository. Everyone else sends a **pull request**, and the author reviews each one by hand.
 
-Когда за пожелание берутся, его категория меняется на **Нововведение**, а статус — на **In Progress**.
+### 1. Make the change
 
-**Сборки — только по команде автора.** CI сам не запускается: пуши и pull request'ы ничего не собирают, сборку в GitHub Actions запускает только автор. Работа над задачей — это правки, коммиты и локальные проверки, причём **коммит делается после каждого законченного куска** с понятным описанием. Подробнее — в разделах «Сборки и CI — только по команде» и «Коммиты» в [AGENTS.md](AGENTS.md).
-
-Если у вас нет доступа к доске, откройте [issue](https://github.com/Evire1337/evplayer/issues): ошибку — с меткой `bug`, пожелание — с меткой `enhancement`. Автор перенесёт его на доску.
-
-## Как прислать изменения
-
-Вносить изменения напрямую в репозиторий могут только участники с доступом. Все остальные присылают **pull request**, и **автор просматривает каждый вручную**: ничего не попадает в проект само.
-
-### 1. Подготовка
-
-1. Сделайте fork репозитория.
-2. Создайте ветку **от `native/rust`** (не от `main`: там нет кода):
+1. Fork the repository.
+2. Create a branch from **`native/rust`**. Releases come from it; `main` has no code, and `tauri` is the old version, up to 0.7.6.
    ```bash
-   git clone -b native/rust https://github.com/<ваш-логин>/evplayer.git
+   git clone -b native/rust https://github.com/<your-login>/evplayer.git
    cd evplayer
    git switch -c fix/short-name
    ```
-   Название ветки: `fix/…` — исправление, `feat/…` — новая функция, `docs/…` — документация.
-3. Пишите код по правилам из [AGENTS.md](AGENTS.md). Одна ветка — одна задача.
-4. Перед отправкой проверьте:
-   ```bash
-   pnpm typecheck
-   pnpm test
-   ```
-   Если меняли Rust — ещё `cargo test` в той папке, где меняли: `native`, `shared` или `src-tauri` (после правок в `shared` — во всех трёх).
+   Name the branch `fix/…` for a fix, `feat/…` for a new feature or `docs/…` for documentation.
+3. Keep one task per branch, and commit after each finished piece.
 
-### 2. Pull request
+EvPlayer is two players in one repository, and a feature usually belongs in both:
 
-Откройте pull request **в ветку `native/rust`** репозитория `Evire1337/evplayer`. Описание заполняется по шаблону, который GitHub подставит сам:
+| Folder | What it is |
+|---|---|
+| `native/` | the Windows player (Rust) |
+| `src/`, `src-tauri/` | the Linux and Android player (TypeScript, Tauri) |
+| `shared/` | Rust code both players use, and `shared/checks/`, the cases both have to pass |
 
-- **Что добавлено или исправлено** — по-человечески, с точки зрения пользователя;
-- **Зачем** — какую проблему решает, ссылка на issue или задачу, если есть;
-- **Как проверено** — на каких системах, какие шаги, какие тесты добавлены;
-- **Скриншоты или видео**, если меняется внешний вид;
-- **Issue «вклад»** — ссылка на него (см. ниже).
+If you can only do one of them, say so in the pull request.
 
-Можно открыть pull request черновиком (Draft), а когда всё готово — нажать **Ready for review**. Сам pull request CI не запускает: проверки и сборку для всех систем запускает автор, когда будет смотреть изменения.
+### 2. Check it
 
-### 3. Issue «вклад»
+Run the checks for what you changed. The [README](README.md#build-from-source) lists what you need to install.
 
-К каждому pull request стороннего участника открывается issue с меткой **`вклад`**: короткая запись о том, что было добавлено. Так в одном месте видно, что и кем внесено в проект.
+| You changed | Run |
+|---|---|
+| `src/` | `pnpm typecheck` and `pnpm test` |
+| `native/` | `cargo test` in `native` |
+| `src-tauri/` | `cargo test` in `src-tauri` |
+| `shared/` | `cargo test` in `shared`, `native` and `src-tauri`, and `pnpm test` |
 
-1. Откройте [новый issue](https://github.com/Evire1337/evplayer/issues/new/choose) и выберите шаблон **«Вклад: что добавлено»**. Метка `вклад` поставится сама.
-2. Заполните: что добавлено, ссылку на pull request, какие части проекта затронуты.
-3. Вставьте ссылку на этот issue в описание pull request.
+New logic needs a test. For a change you can see, run the app and look at it too.
 
-### 4. Проверка автором
+### 3. Open the pull request
 
-- Автор читает код и описание, при необходимости запускает сборку из CI и проверяет на деле.
-- Замечания приходят комментариями в pull request. Исправляйте новыми коммитами в ту же ветку — pull request обновится сам.
-- Когда всё в порядке, автор сливает pull request в `native/rust` и закрывает issue «вклад». Изменение выйдет в ближайшем релизе.
-- Если изменение не подходит проекту, автор объяснит почему и закроет pull request.
+Open it against **`native/rust`** in `Evire1337/evplayer`. The template asks for:
 
-## Сообщения коммитов
+- what changes for the user, in plain words;
+- why, with a link to the issue if there is one;
+- how you checked it: systems, steps, new tests;
+- screenshots or a video, if the look changes;
+- a link to the contribution issue, described below.
 
-На английском, первая строка — что изменилось для пользователя, с областью в начале:
+You can open it as a draft and press **Ready for review** when it is done.
+
+Pull requests do not start any builds. The author starts the checks and the test builds in GitHub Actions when reviewing.
+
+### 4. Open a contribution issue
+
+Each pull request from an outside contributor comes with a short issue that records what was added, so that all contributions can be found in one place.
+
+1. [Open a new issue](https://github.com/Evire1337/evplayer/issues/new/choose) and choose **Contribution**. The label `вклад` ("contribution") is added for you.
+2. Fill in what was added and link the pull request.
+3. Put a link to this issue in the pull request.
+
+### 5. Review
+
+- Comments come in the pull request. Answer them with new commits to the same branch.
+- When everything is fine, the author merges the change and closes the contribution issue. The change comes out with the next release.
+- If the change does not fit the project, the author explains why and closes the pull request.
+
+## Commit messages
+
+Write them in English. The first line says what changed for the user, often with the area in front:
 
 ```
 Jam: guests no longer play their own songs when only the host may
 ```
 
-Подробнее — в разделе «Коммиты» в [AGENTS.md](AGENTS.md).
+## What not to send
 
-## Чего не присылать
+- Changes to the version, the signing and update keys, or the release setup. The author does these.
+- Several unrelated changes in one pull request.
+- Code copied from other projects without a compatible license. EvPlayer is under the [MIT license](LICENSE), and your contribution will be too.
 
-- Изменения версии, ключей подписи и обновлений, настроек релиза — это делает автор.
-- Сразу много несвязанных изменений в одном pull request — разделите их.
-- Код, скопированный из чужих проектов без совместимой лицензии. Проект под [MIT](LICENSE), и ваш вклад тоже будет под ней.
+## For the author: the task board
+
+Tasks are kept on a [private board](https://github.com/users/Evire1337/projects/2), which the author and their AI assistant maintain. Issues that are taken on are added to it.
+
+- **A card** has a title that says what the user gets, with the area in front (`Android: a medium-size widget`), and a description: what is wrong or missing, what the result should be, how to check it.
+- **Status:** `Todo` is written down and not started. `In Progress` is being worked on, or done but not yet tried for real. `Done` is done and checked.
+- **Категория** (category): `What is wanted` is a wish nobody has started. `Нововведение` ("new") is anything decided on, in progress or done. When work on a wish starts, move it to `Нововведение` and `In Progress`.
