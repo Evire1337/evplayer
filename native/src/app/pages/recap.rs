@@ -12,13 +12,15 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Mesh, Painter, Pos
 use super::covers::{self, rgba};
 use crate::app::App;
 use crate::model::Track;
+use crate::player::backing::Backing;
+use crate::player::Status;
 use crate::recap::{self, Recap};
 use crate::ui::images::{artwork_of, Images};
 use crate::ui::theme;
 
 /// a screen stands this long
 const SLIDE_S: f32 = 7.0;
-/// the hidden invitation on the home page
+/// what is remembered of the recap (recap_state)
 const HIDDEN_KEY: &str = "evplayer.recap.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +67,15 @@ pub struct RecapUi {
     last: Instant,
     paused: bool,
     playlist_made: bool,
+    /// the year's own songs under the screens (none during «Слушать вместе»: the session's
+    /// music stays)
+    music: Option<Backing>,
+    /// the button: the stories without music
+    silent: bool,
+    /// the player was playing and waits for the end of the stories
+    resume: bool,
+    /// when it was asked to stop: a moment later it playing means somebody pressed play
+    hushed: Instant,
 }
 
 impl RecapUi {
@@ -80,7 +91,7 @@ impl RecapUi {
                 _ => true,
             })
             .collect();
-        Self { data, slides, at: 0, t: 0.0, drift: 0.0, last: Instant::now(), paused: false, playlist_made: false }
+        Self { data, slides, at: 0, t: 0.0, drift: 0.0, last: Instant::now(), paused: false, playlist_made: false, music: None, silent: false, resume: false, hushed: Instant::now() }
     }
 
     /// for --snapshot: that screen, everything in place
@@ -88,6 +99,21 @@ impl RecapUi {
         self.at = n.min(self.slides.len() - 1);
         self.t = 4.0;
         self.paused = true;
+    }
+
+    /// a screen's number in docs/year-recap.md
+    fn number(slide: Slide) -> usize {
+        slide as usize + 1
+    }
+
+    /// the song of the screen shown; the one after it is looked up ahead
+    fn play_music(&mut self) {
+        let Some(m) = self.music.as_mut() else { return };
+        let song = |at: usize| self.slides.get(at).and_then(|s| self.data.music(Self::number(*s)));
+        if let Some(t) = song(self.at) {
+            let after = (self.at + 1..self.slides.len()).filter_map(song).find(|n| n.id != t.id);
+            m.play(t, after);
+        }
     }
 
     fn go(&mut self, to: usize) {
@@ -693,9 +719,48 @@ fn wide_button(ui: &Ui, p: &Painter, center: Pos2, id: &str, text: &str, primary
     (r, resp.clicked())
 }
 
+/// what is kept of the recap: the year its card on Home was closed in, whether it plays music
+fn recap_state() -> serde_json::Value {
+    crate::store::kv::read_state(&crate::state::get().kv, HIDDEN_KEY).filter(|v: &serde_json::Value| v.is_object()).unwrap_or_else(|| serde_json::json!({}))
+}
+
 impl App {
     pub fn open_recap(&mut self) {
+        let mut s = RecapUi::new(recap::default_year(chrono::Local::now().date_naive()));
+        let v = self.player.view();
+        s.silent = recap_state().get("silent").and_then(|v| v.as_bool()).unwrap_or(false);
+        let session = crate::jam::engine::get().is_some_and(|j| j.view().status != crate::jam::engine::JamStatus::Idle);
+        if s.data.enough() && !session {
+            if !s.silent {
+                self.hush_player(&mut s);
+            }
+            s.music = Some(Backing::start(self.resolver.clone(), if v.muted { 0.0 } else { v.volume }, s.silent));
+        }
+        self.recap = Some(s);
+    }
+
+    /// the player makes room for the stories' music
+    fn hush_player(&mut self, s: &mut RecapUi) {
+        if self.player.status() == Status::Playing {
+            s.resume = true;
+            self.player.toggle();
+        }
+        s.hushed = Instant::now();
+    }
+
+    /// the stories as a picture (--snapshot, --page): without a sound
+    pub fn open_recap_silently(&mut self) {
         self.recap = Some(RecapUi::new(recap::default_year(chrono::Local::now().date_naive())));
+    }
+
+    /// the window went out of sight or came back: the stories stand still there, without music
+    pub fn recap_shown(&mut self, shown: bool) {
+        if let Some(s) = self.recap.as_mut() {
+            let silent = s.silent || !shown;
+            if let Some(m) = s.music.as_mut() {
+                m.silent(silent);
+            }
+        }
     }
 
     /// The stories over the whole window, while they are open. True when they are: the pages
@@ -707,6 +772,11 @@ impl App {
         s.last = Instant::now();
         let enough = s.data.enough();
         let slide = s.slides[s.at];
+        // play was pressed elsewhere (a media key, the tray): the player's song it is then
+        if s.music.is_some() && !s.silent && self.view.status == Status::Playing && s.hushed.elapsed() > Duration::from_secs(1) {
+            s.music = None;
+        }
+        s.play_music();
         let last = s.at + 1 == s.slides.len();
         let ctx = ui.ctx().clone();
 
@@ -766,6 +836,22 @@ impl App {
             over_button |= r.contains(ctx.pointer_latest_pos().unwrap_or_default());
             if round_button(ui, &p, r, "pause", if s.paused { "play" } else { "pause" }, if s.paused { tr("Дальше", "Go on") } else { tr("Пауза", "Pause") }) {
                 s.paused = !s.paused;
+            }
+        }
+        if s.music.is_some() {
+            let r = r.translate(vec2(if last { -48.0 } else { -96.0 }, 0.0));
+            over_button |= r.contains(ctx.pointer_latest_pos().unwrap_or_default());
+            if round_button(ui, &p, r, "sound", if s.silent { "mute" } else { "volume" }, if s.silent { tr("Включить музыку", "Music on") } else { tr("Без музыки", "Music off") }) {
+                s.silent = !s.silent;
+                if !s.silent {
+                    self.hush_player(&mut s);
+                }
+                if let Some(m) = s.music.as_mut() {
+                    m.silent(s.silent);
+                }
+                let mut saved = recap_state();
+                saved["silent"] = s.silent.into();
+                crate::store::kv::write_state(&crate::state::get().kv, HIDDEN_KEY, &saved, 0);
             }
         }
         if enough && slide == Slide::Card {
@@ -845,6 +931,11 @@ impl App {
         if !close {
             self.recap = Some(s);
         } else {
+            // the music fades out, and what played before goes on
+            drop(s.music.take());
+            if s.resume && self.player.status() == Status::Paused {
+                self.player.toggle();
+            }
             ctx.request_repaint();
         }
         true
@@ -859,7 +950,7 @@ impl App {
         }
         let year = recap::default_year(today);
         let kv = &crate::state::get().kv;
-        let hidden = crate::store::kv::read_state::<serde_json::Value>(kv, HIDDEN_KEY).and_then(|v| v.get("hidden")?.as_i64());
+        let hidden = recap_state().get("hidden").and_then(|v| v.as_i64());
         if hidden == Some(year as i64) || crate::stats::top_tracks(crate::stats::Range::All, 1).is_empty() {
             return;
         }
@@ -882,7 +973,9 @@ impl App {
         let xr = ui.interact(x, ui.scope_id().with("recap-hide"), Sense::click());
         crate::ui::icons::paint(&p, "close", Rect::from_center_size(x.center(), vec2(14.0, 14.0)), Color32::from_white_alpha(if xr.hovered() { 255 } else { 170 }));
         if xr.on_hover_text(tr("Скрыть до следующего года", "Hide until next year")).clicked() {
-            crate::store::kv::write_state(kv, HIDDEN_KEY, &serde_json::json!({ "hidden": year }), 0);
+            let mut saved = recap_state();
+            saved["hidden"] = year.into();
+            crate::store::kv::write_state(kv, HIDDEN_KEY, &saved, 0);
         } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.open_recap();
         }

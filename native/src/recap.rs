@@ -175,6 +175,30 @@ pub fn of_year(data: &Data, year: i32) -> Recap {
 }
 
 impl Recap {
+    /// The song under a screen of the stories, by the screen's number in the table of
+    /// docs/year-recap.md (the same rule as src/recap/music.ts). Screens next to each other
+    /// share a song where they tell of the same thing, so it has time to be heard.
+    pub fn music(&self, screen: usize) -> Option<&Track> {
+        let n = self.songs.len();
+        if n == 0 {
+            return None;
+        }
+        let at = match screen {
+            1 | 2 => 1 % n,
+            3 => 2 % n,
+            // the artist of the year: their most played song but the song of the year
+            6 | 7 => {
+                let artist = self.artists.first();
+                let theirs = |s: &Song| artist.is_some_and(|a| s.track.artists.iter().any(|x| x.name == a.name));
+                self.songs.iter().enumerate().position(|(i, s)| i > 0 && theirs(s)).unwrap_or(0)
+            }
+            8 | 9 => 3 % n,
+            // the song of the year, the five, the card
+            _ => 0,
+        };
+        Some(&self.songs[at].track)
+    }
+
     pub fn enough(&self) -> bool {
         self.plays >= MIN_PLAYS
     }
@@ -219,6 +243,17 @@ mod tests {
         assert_eq!(r.months[2], 49.0 * 60_000.0);
         assert_eq!(r.partial_since(), None);
         assert!(r.enough());
+    }
+
+    #[test]
+    fn every_screen_has_a_song_of_the_year_under_it() {
+        let day = |n| [("2026-03-03", n, 1.0)];
+        let r = of_year(&data(&[("a", "X", "2026-03-03", &day(9)), ("b", "Y", "2026-03-03", &day(5)), ("c", "X", "2026-03-03", &day(4)), ("d", "Z", "2026-03-03", &day(3))]), 2026);
+        let ids = |r: &Recap| (1..=10).map(|s| r.music(s).unwrap().id.clone()).collect::<String>();
+        // the song of the year under its own screen and the card; X's other song under the artist
+        assert_eq!(ids(&r), "bbcaaccdda");
+        assert_eq!(ids(&of_year(&data(&[("a", "X", "2026-03-03", &day(20))]), 2026)), "aaaaaaaaaa");
+        assert!(of_year(&data(&[]), 2026).music(4).is_none());
     }
 
     #[test]

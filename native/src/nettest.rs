@@ -352,6 +352,34 @@ fn net_player_plays_silently_through_the_sound_card() {
     player.shutdown();
 }
 
+/// the music of «Итоги года» at volume 0: a song starts, the next one takes over, and it all
+/// ends when the stories close
+#[test]
+#[ignore]
+fn net_the_recap_plays_its_songs() {
+    init();
+    let songs: Vec<_> = soundcloud::search("lofi hip hop").expect("search").0.into_iter().filter(|t| !t.preview && t.duration_ms > 90_000.0).take(3).collect();
+    let data = std::env::temp_dir().join("evplayer-native-nettest");
+    let resolver = crate::player::resolve::Resolver::new(crate::library::Library::new(data.clone()), crate::offline::Offline::new(&data));
+    let mut m = crate::player::backing::Backing::start(resolver, 0.0, false);
+    let wait = |m: &crate::player::backing::Backing, id: &str| {
+        let since = Instant::now();
+        while m.now.lock().unwrap().as_deref() != Some(id) {
+            assert!(since.elapsed() < Duration::from_secs(25), "the song did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("started in {:?}", since.elapsed());
+    };
+    m.play(&songs[0], Some(&songs[1]));
+    wait(&m, &songs[0].id);
+    m.play(&songs[1], Some(&songs[2]));
+    wait(&m, &songs[1].id);
+    // through quickly: only the last one asked for matters, and back again works
+    m.play(&songs[2], None);
+    m.play(&songs[0], None);
+    wait(&m, &songs[0].id);
+}
+
 #[test]
 #[ignore]
 fn net_a_song_is_saved_for_offline_and_then_played_from_disk() {

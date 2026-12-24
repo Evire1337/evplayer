@@ -7,6 +7,7 @@
 //! second it notes the position, starts the next song's preparation near the end, notices the
 //! end, the armed deck that took over, a source that failed. While nothing plays it sleeps.
 
+pub mod backing;
 pub mod matching;
 pub mod queue;
 pub mod resolve;
@@ -1221,30 +1222,33 @@ impl Player {
     }
 }
 
+/// the effects and the equalizer as the sound card's thread needs them
+fn sound_params(e: &crate::audio::dsp::eq::EqState, fx: &crate::store::state::Effects) -> crate::audio::dsp::Params {
+    use crate::audio::dsp::{eq, BandParams, Params};
+    let mut p = Params::default();
+    if e.enabled {
+        for (slot, b) in p.bands.iter_mut().zip(e.bands.iter()) {
+            *slot = BandParams { kind: b.kind, frequency: b.frequency as f32, gain: if b.enabled { b.gain as f32 } else { 0.0 }, q: b.q as f32 };
+        }
+    }
+    // with clip protection the level comes down by most of the boost; a limiter catches the rest
+    let headroom = if e.enabled { (if e.protect { -eq::peak_boost_db(&e.bands) * 0.75 } else { 0.0 }) + e.preamp } else { 0.0 };
+    p.preamp_db = headroom as f32;
+    p.limiter = e.protect && (e.enabled || e.normalize);
+    p.normalize = e.normalize;
+    // the speed reads the song faster; unlinked, the shifter puts the pitch where it is asked
+    p.pitch = if fx.linked { 1.0 } else { (2f64.powf(fx.pitch / 12.0) / fx.speed.clamp(0.5, 2.0)) as f32 };
+    p.reverb = if fx.reverb { fx.reverb_amount.clamp(0.0, 1.0) as f32 } else { 0.0 };
+    p
+}
+
 impl Core {
-    /// the effects and the equalizer as the sound card's thread needs them
     fn apply_sound(&mut self) {
-        use crate::audio::dsp::{eq, BandParams, Params};
         let st = state::get();
         let fx = st.effects.read().unwrap().clone();
         let e = st.eq.read().unwrap().clone();
-        let mut p = Params::default();
-        if e.enabled {
-            for (slot, b) in p.bands.iter_mut().zip(e.bands.iter()) {
-                *slot = BandParams { kind: b.kind, frequency: b.frequency as f32, gain: if b.enabled { b.gain as f32 } else { 0.0 }, q: b.q as f32 };
-            }
-        }
-        // with clip protection the level comes down by most of the boost; a limiter catches the rest
-        let headroom = if e.enabled { (if e.protect { -eq::peak_boost_db(&e.bands) * 0.75 } else { 0.0 }) + e.preamp } else { 0.0 };
-        p.preamp_db = headroom as f32;
-        p.limiter = e.protect && (e.enabled || e.normalize);
-        p.normalize = e.normalize;
-        // the speed reads the song faster; unlinked, the shifter puts the pitch where it is asked
-        let speed = fx.speed.clamp(0.5, 2.0);
-        p.pitch = if fx.linked { 1.0 } else { (2f64.powf(fx.pitch / 12.0) / speed) as f32 };
-        p.reverb = if fx.reverb { fx.reverb_amount.clamp(0.0, 1.0) as f32 } else { 0.0 };
-        self.engine.set_speed(speed as f32);
-        self.engine.set_fx(p);
+        self.engine.set_speed(fx.speed.clamp(0.5, 2.0) as f32);
+        self.engine.set_fx(sound_params(&e, &fx));
         if !e.normalize {
             self.engine.shared.level_db.store(0f32.to_bits(), Ordering::Relaxed);
         }

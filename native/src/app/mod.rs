@@ -330,6 +330,7 @@ impl App {
     }
 
     pub fn window_shown(&mut self, shown: bool) {
+        self.recap_shown(shown);
         if shown {
             self.hidden_since = None;
             self.asleep = false;
@@ -530,7 +531,7 @@ impl App {
         }
         // "recap:3": that screen of «Итоги года»
         if let Some(n) = name.strip_prefix("recap:").and_then(|n| n.parse().ok()) {
-            self.open_recap();
+            self.open_recap_silently();
             if let Some(r) = self.recap.as_mut() {
                 r.stand_at(n);
             }
