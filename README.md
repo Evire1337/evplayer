@@ -58,8 +58,6 @@ Get the installer from the [latest release](https://github.com/Evire1337/evplaye
 
 ## Features
 
-Items marked 🆕 are already in the source code and come with the next release.
-
 **Playback**
 - Search for songs, artists, albums and playlists on SoundCloud and YouTube Music
 - When a song will not play, EvPlayer finds the same recording on the other service, not a remix or somebody's cover
@@ -81,8 +79,8 @@ Items marked 🆕 are already in the source code and come with the next release.
 **Listening**
 - Synced lyrics: click a line to jump to it
 - Statistics for every song, and top songs and artists for a week, a month or all time
-- **Your year in review**, with a picture to save and a playlist; 🆕 your own top songs play while you look through it
-- 🆕 **Last.fm** scrobbling
+- **Your year in review**, with a picture to save and a playlist; your own top songs play while you look through it
+- **Last.fm** scrobbling
 - **Listen together**: one queue for you and your friends, on any system EvPlayer runs on
 
 **Desktop**
@@ -106,7 +104,7 @@ Items marked 🆕 are already in the source code and come with the next release.
 
 Until version 0.8 EvPlayer for Windows ran inside a browser engine (Tauri and WebView2). Now the graphics card draws the window directly through Direct3D 11, and the sound is decoded inside the program and played through WASAPI.
 
-| Windows, private memory | Tauri 0.7.6 | Native 0.8.2 | Native, next release 🆕 |
+| Windows, private memory | Tauri 0.7.6 | Native 0.8.2 | Native 0.8.3 |
 |---|---|---|---|
 | Processes | 8 | 1 | **1** |
 | Window open | 291 MB | 102 MB | **78 MB** |
@@ -140,7 +138,7 @@ Songs from Spotify, Deezer, Yandex Music and plain lists are looked up on YouTub
 > [!TIP]
 > VK does not let other apps read music. Open the playlist on vk.com in a browser, select the songs with the mouse, copy them and paste them into the import window.
 
-## Last.fm 🆕
+## Last.fm
 
 Open **Settings → Services → Last.fm** and sign in. If the build has no Last.fm key of its own, the card asks for yours: [create one for free](https://www.last.fm/api/account/create) and paste the API key and the shared secret. A song counts once you have heard half of it, or four minutes.
 

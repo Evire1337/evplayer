@@ -67,6 +67,9 @@ jobs:
 
   native-tests:
     runs-on: windows-latest
+    env:
+      # nobody debugs these builds: without the debugger's data they compile and link faster
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -75,9 +78,11 @@ jobs:
           workspaces: native
       - run: cargo test --locked
         working-directory: native
-      # what both builds share
+      # what both builds share, on top of the libraries just built
       - run: cargo test --locked
         working-directory: shared
+        env:
+          CARGO_TARGET_DIR: ../native/target
 
   # There is no latest.yml any more: the Electron versions (0.3) would lose their library here,
   # which only the Tauri versions knew how to bring over.

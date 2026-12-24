@@ -2,7 +2,7 @@
 
 **Everywhere**
 - **Your year in review plays your own music:** the songs you listened to most sound while you look through it. There is a button to turn them off.
-- **Last.fm scrobbling:** Settings → Services → Last.fm.
+- **Last.fm scrobbling:** Settings → Services → Last.fm. For now it needs your own free API key; the card there says where to get one.
 - The Tracks page, which split a song into voice and instruments, is gone, and the space its files took on disk is freed. The equalizer, reverb, speed and pitch stay where they were.
 
 **Windows**

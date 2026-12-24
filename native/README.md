@@ -61,7 +61,7 @@ the other too, or its tests fail.
 Private memory is what only this program uses, added up over all of its processes. No sound was
 playing.
 
-| | Tauri 0.7.6 | Native 0.8.2 | Native, 24 December 2026 |
+| | Tauri 0.7.6 | Native 0.8.2 | Native 0.8.3 |
 |---|---|---|---|
 | Processes | 8 (the program and WebView2) | 1 | 1 |
 | Private memory, window open | 291 MB | 102 MB | 78 MB |
