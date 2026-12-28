@@ -1,17 +1,14 @@
 ## What's new
 
 **Everywhere**
-- **Your year in review plays your own music:** the songs you listened to most sound while you look through it. There is a button to turn them off.
-- **Last.fm scrobbling:** Settings → Services → Last.fm. For now it needs your own free API key; the card there says where to get one.
-- The Tracks page, which split a song into voice and instruments, is gone, and the space its files took on disk is freed. The equalizer, reverb, speed and pitch stay where they were.
+- **YouTube songs play to the end.** For some people almost every song stopped after about a minute and then started over, or gave way to the next one. YouTube was giving the player only the first minute; the player now notices this before the song starts and gets the whole song.
 
 **Windows**
-- Less memory: about 78 MB with the window open instead of 102, and 20 MB when minimized instead of 39.
-- With the equalizer on, a boost no longer makes the whole song quieter.
-- Rounded corners are smooth, and the volume slider stays inside its track at low volume.
+- A song that breaks off goes on from where it was, never from its beginning.
+- Dragging the bar while paused no longer leaves the player silent if that part of the song cannot be loaded.
 
 **Android and Linux**
-- An 11-minute video or somebody else's version no longer plays in place of a song.
+- A song that breaks off (a long pause, the network away for a moment) goes on from where it was instead of giving way to the next one.
 
 ## Download
 
