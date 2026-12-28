@@ -33,12 +33,17 @@ pub enum Spec {
     Http { url: String, user_agent: Option<String> },
     /// an HLS media playlist; its pieces are joined into one stream
     Hls { url: String },
+    /// a file that cannot be read past this byte, like an address refused in the middle
+    #[cfg(test)]
+    BreaksAt(PathBuf, u64),
 }
 
 impl Spec {
     /// what the decoder is told about the format, from the address or the name
     pub fn extension(&self) -> Option<String> {
         let path = match self {
+            #[cfg(test)]
+            Spec::BreaksAt(p, _) => return Spec::File(p.clone()).extension(),
             Spec::File(p) => return p.extension().map(|e| e.to_string_lossy().to_lowercase()),
             Spec::Http { url, .. } | Spec::Hls { url } => url::Url::parse(url).ok()?.path().to_string(),
         };
@@ -55,7 +60,7 @@ fn io_err(e: impl std::fmt::Display) -> io::Error {
 /// will not change, a network that is away for a few seconds comes back while the sound
 /// already decoded plays on
 fn tries_for(error: &str) -> u32 {
-    if ["403", "404", "410"].iter().any(|c| error.contains(c)) { 2 } else { 6 }
+    if ["403", "404", "410"].iter().any(|c| error.ends_with(c)) { 2 } else { 6 }
 }
 
 /// 0.4, 0.8, 1.6, 3.2, 5 s
@@ -148,7 +153,7 @@ fn probe_length(url: &url::Url, user_agent: Option<&str>) -> Result<u64, String>
     if let Some(ua) = user_agent {
         req = req.header("User-Agent", ua);
     }
-    let res = req.send().map_err(|e| e.to_string())?;
+    let res = req.send().map_err(|e| e.without_url().to_string())?;
     let status = res.status().as_u16();
     if !res.status().is_success() {
         return Err(format!("сервис ответил {status}"));
@@ -199,7 +204,7 @@ impl Remote {
         if let Some(ua) = &self.user_agent {
             req = req.header("User-Agent", ua);
         }
-        let mut res = req.timeout(PIECE_TIMEOUT).send().map_err(|e| e.to_string())?;
+        let mut res = req.timeout(PIECE_TIMEOUT).send().map_err(|e| e.without_url().to_string())?;
         if !res.status().is_success() {
             return Err(format!("сервис ответил {}", res.status().as_u16()));
         }
@@ -212,7 +217,7 @@ impl Remote {
             if self.closed.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let n = res.read(&mut buf).map_err(|e| e.to_string())?;
+            let n = res.read(&mut buf).map_err(|_| "поток оборвался")?;
             if n == 0 {
                 break;
             }
@@ -401,7 +406,7 @@ pub fn fetch_playlist(url: &str) -> Result<Playlist, String> {
     if !crate::proxy::is_open_host(&url) {
         return Err("адрес не из списка разрешённых".into());
     }
-    let text = blocking_client().get(url.clone()).timeout(PIECE_TIMEOUT).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()).map_err(|e| e.to_string())?;
+    let text = blocking_client().get(url.clone()).timeout(PIECE_TIMEOUT).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()).map_err(|e| e.without_url().to_string())?;
     let list = parse_playlist(&text, &url)?;
     if !list.pieces.iter().all(|(u, _)| crate::proxy::is_open_host(u)) {
         return Err("кусок на неразрешённом адресе".into());
@@ -415,6 +420,8 @@ pub struct HlsReader {
     queue: VecDeque<url::Url>,
     current: Option<io::Cursor<Vec<u8>>>,
     ahead: Option<std::thread::JoinHandle<Result<Vec<u8>, String>>>,
+    /// a piece did not come (the format reader keeps such errors to itself)
+    pub broke: Arc<AtomicBool>,
 }
 
 fn get_piece(url: url::Url) -> Result<Vec<u8>, String> {
@@ -423,7 +430,7 @@ fn get_piece(url: url::Url) -> Result<Vec<u8>, String> {
         let res = blocking_client().get(url.clone()).timeout(PIECE_TIMEOUT).send().and_then(|r| r.error_for_status()).and_then(|r| r.bytes());
         match res {
             Ok(b) => return Ok(b.to_vec()),
-            Err(e) if tries + 1 >= tries_for(&e.status().map(|s| s.as_u16().to_string()).unwrap_or_default()) => return Err(e.to_string()),
+            Err(e) if tries + 1 >= tries_for(&e.status().map(|s| s.as_u16().to_string()).unwrap_or_default()) => return Err(e.without_url().to_string()),
             Err(_) => {
                 tries += 1;
                 std::thread::sleep(retry_wait(tries));
@@ -438,7 +445,7 @@ impl HlsReader {
         if let Some(init) = &list.init {
             queue.push_front(init.clone());
         }
-        let mut me = Self { queue, current: None, ahead: None };
+        let mut me = Self { queue, current: None, ahead: None, broke: Default::default() };
         me.start_next();
         me
     }
@@ -461,7 +468,10 @@ impl Read for HlsReader {
                 self.current = None;
             }
             let Some(next) = self.ahead.take() else { return Ok(0) };
-            let data = next.join().map_err(|_| io_err("кусок не загрузился"))?.map_err(io_err)?;
+            let data = next.join().unwrap_or_else(|_| Err("кусок не загрузился".into())).map_err(|e| {
+                self.broke.store(true, Ordering::Relaxed);
+                io_err(e)
+            })?;
             self.current = Some(io::Cursor::new(data));
             self.start_next();
         }
@@ -521,6 +531,11 @@ pub fn open(spec: &Spec) -> Result<Opened, String> {
             let f = std::fs::File::open(path).map_err(|e| format!("файл не открылся: {e}"))?;
             Ok(Opened { media: Box::new(f), playlist: None, starts_at: 0.0, remote: None })
         }
+        #[cfg(test)]
+        Spec::BreaksAt(path, at) => {
+            let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+            Ok(Opened { media: Box::new(tests::Breaking { f, at: *at }), playlist: None, starts_at: 0.0, remote: None })
+        }
         Spec::Http { url, user_agent } => {
             let remote = Remote::open(url, user_agent.clone())?;
             let handle = Arc::new(RemoteHandle(remote.clone()));
@@ -537,6 +552,38 @@ pub fn open(spec: &Spec) -> Result<Opened, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub struct Breaking {
+        pub f: std::fs::File,
+        pub at: u64,
+    }
+
+    impl Read for Breaking {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let left = self.at.saturating_sub(self.f.stream_position()?) as usize;
+            if left == 0 {
+                return Err(io_err("сервис ответил 403"));
+            }
+            let n = buf.len().min(left);
+            self.f.read(&mut buf[..n])
+        }
+    }
+
+    impl Seek for Breaking {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            let pos = self.f.seek(to)?;
+            if pos >= self.at { Err(io_err("сервис ответил 403")) } else { Ok(pos) }
+        }
+    }
+
+    impl MediaSource for Breaking {
+        fn is_seekable(&self) -> bool {
+            true
+        }
+        fn byte_len(&self) -> Option<u64> {
+            self.f.metadata().ok().map(|m| m.len())
+        }
+    }
 
     #[test]
     fn reads_a_playlist() {

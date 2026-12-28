@@ -179,6 +179,8 @@ impl Downloads {
                 Spec::Http { url, .. } => crate::offline::Source::File { url },
                 Spec::Hls { url } => crate::offline::Source::Hls { url },
                 Spec::File(_) => return Ok(()),
+                #[cfg(test)]
+                Spec::BreaksAt(..) => return Ok(()),
             };
             let id = track.id.clone();
             let progress = |done: u64, total: u64| {

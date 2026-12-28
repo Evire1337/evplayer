@@ -152,6 +152,30 @@ pub fn google_piece_url(url: &url::Url, start: u64, end: u64) -> url::Url {
     piece
 }
 
+/// Whether googlevideo gives a song to its very end. Some of its addresses give the first minute
+/// or so and refuse the rest (403): the song broke off there however often it was asked for. The
+/// last two bytes tell before the song starts. Only a refusal counts: an address without a length
+/// cannot be asked, and a network that stumbles says nothing about the address.
+pub fn google_gives_the_end(url: &str) -> Result<(), String> {
+    let url = url::Url::parse(url).map_err(|e| e.to_string())?;
+    if !is_googlevideo(&url) {
+        return Ok(());
+    }
+    gives_the_end(&url)
+}
+
+fn gives_the_end(url: &url::Url) -> Result<(), String> {
+    let Some((start, end, _)) = google_piece(url, Some("bytes=-2")) else { return Ok(()) };
+    let mut req = blocking_client().get(google_piece_url(url, start, end)).timeout(Duration::from_secs(5));
+    if let Some(agent) = google_user_agent(url) {
+        req = req.header("User-Agent", agent);
+    }
+    match req.send().map(|r| r.status().as_u16()) {
+        Ok(status @ (401 | 403 | 404 | 410)) => Err(format!("поток отдаётся не до конца ({status})")),
+        _ => Ok(()),
+    }
+}
+
 fn serve_google(req: Request, url: url::Url) {
     let Some((start, end, total)) = google_piece(&url, range_of(&req).as_deref()) else {
         return reply_text(req, 416, "bad range");
@@ -160,6 +184,11 @@ fn serve_google(req: Request, url: url::Url) {
     let mut upstream = blocking_client().get(url.clone());
     if let Some(agent) = google_user_agent(&url) {
         upstream = upstream.header("User-Agent", agent);
+    }
+    // a look at a few bytes (the check of an address) must not hold a worker for long; a real
+    // piece may be read slowly, while the song is paused
+    if end - start < 64 * 1024 {
+        upstream = upstream.timeout(Duration::from_secs(10));
     }
     let res = match upstream.send() {
         Ok(r) => r,
@@ -246,7 +275,7 @@ pub fn playlist_pieces(text: &str, base: &url::Url) -> Result<Vec<url::Url>, Str
 
 /// a piece's size, from the total in the Content-Range of a one-byte request
 fn piece_size(url: &str) -> Result<u64, String> {
-    let res = blocking_client().get(url).header("Range", "bytes=0-0").send().map_err(|e| e.to_string())?;
+    let res = blocking_client().get(url).header("Range", "bytes=0-0").send().map_err(|e| e.without_url().to_string())?;
     let total = res
         .headers()
         .get("Content-Range")
@@ -270,7 +299,7 @@ fn load_joined(url: &url::Url, allowed: fn(&url::Url) -> bool) -> Result<Arc<Joi
     if let Some(j) = joined_cache().lock().unwrap().get(&key) {
         return Ok(j.clone());
     }
-    let text = blocking_client().get(url.clone()).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()).map_err(|e| e.to_string())?;
+    let text = blocking_client().get(url.clone()).send().and_then(|r| r.error_for_status()).and_then(|r| r.text()).map_err(|e| e.without_url().to_string())?;
     let pieces = playlist_pieces(&text, url)?;
     if !pieces.iter().all(allowed) {
         return Err("piece on a host that is not allowed".into());
@@ -441,6 +470,7 @@ mod tests {
         assert_eq!(google_piece(&u, Some("bytes=100-199")), Some((100, 199, 3_000_000)));
         assert_eq!(google_piece(&u, Some("bytes=2900000-")), Some((2_900_000, 2_999_999, 3_000_000)));
         assert_eq!(google_piece(&u, Some("bytes=-1000")), Some((2_999_000, 2_999_999, 3_000_000)));
+        assert_eq!(google_piece(&u, Some("bytes=-2")), Some((2_999_998, 2_999_999, 3_000_000)));
         assert_eq!(google_piece(&u, Some("bytes=3000000-")), None);
         assert_eq!(google_piece(&url("https://rr1.googlevideo.com/videoplayback?itag=251"), None), None);
         assert!(google_user_agent(&u).unwrap().contains("oculus"));
@@ -555,5 +585,30 @@ x.m4s
         assert_eq!(client.get(format!("{port_only}/wrong/track/{id}")).send().unwrap().status().as_u16(), 404);
         let blocked = client.get(format!("{}/remote/{}", server.base, "https%3A%2F%2Fexample.com%2F")).send().unwrap();
         assert_eq!(blocked.status().as_u16(), 403);
+    }
+
+    /// an address that refuses the end of the song is told from one that gives it, and from a
+    /// service that only stumbles
+    #[test]
+    fn tells_an_address_cut_after_the_first_minute() {
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let at = url::Url::parse(&format!("http://x{}", req.url())).unwrap();
+                let first: u64 = at.query_pairs().find(|(k, _)| k == "range").and_then(|(_, v)| v.split('-').next()?.parse().ok()).unwrap();
+                let status = match at.path() {
+                    "/cut" if first >= GOOGLE_PIECE => 403,
+                    "/busy" => 503,
+                    _ => 200,
+                };
+                let _ = req.respond(Response::from_string("ab").with_status_code(StatusCode(status)));
+            }
+        });
+        let ask = |path: &str| gives_the_end(&url::Url::parse(&format!("http://127.0.0.1:{port}/{path}?clen=3000000")).unwrap());
+        assert!(ask("cut").unwrap_err().contains("403"));
+        assert!(ask("whole").is_ok());
+        assert!(ask("busy").is_ok());
+        assert!(google_gives_the_end("https://cf-media.sndcdn.com/a.mp3?clen=3000000").is_ok(), "other services are not asked");
     }
 }

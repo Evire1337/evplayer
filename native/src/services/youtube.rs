@@ -434,7 +434,10 @@ const ANDROID_VR: Profile = Profile {
     extra: || json!({ "osName": "Android", "osVersion": "12L", "deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32 }),
 };
 
-const PROFILES: [&Profile; 2] = [&VISIONOS, &ANDROID_VR];
+/// Whose addresses are asked for, best first, and with how many visitor ids. About every second
+/// new visitor id gets addresses that give only the first minute of nearly any song, for as long
+/// as it is used; another id gets whole ones. ANDROID_VR gives whole only short songs.
+const PROFILES: [(&Profile, usize); 2] = [(&VISIONOS, 6), (&ANDROID_VR, 1)];
 
 /// Formats best first, as the Tauri build takes them (direct.ts BEST_ITAGS): Opus ~160 kbit/s
 /// (libopus; WebM seeks by its cues, checked by net_youtube_seeks_in_both_formats) sounds
@@ -482,13 +485,58 @@ fn visitor_data() -> String {
             }
         }
     }
-    let fresh = super::http::get_text("https://www.youtube.com/sw.js_data").ok().and_then(|t| parse_visitor_data(&t));
+    let fresh = super::http::get_text_without_cookies("https://www.youtube.com/sw.js_data").ok().and_then(|t| parse_visitor_data(&t));
     let mut v = VISITOR.lock().unwrap();
     if let Some(value) = fresh {
         *v = Some((value.clone(), Instant::now() + Duration::from_secs(5 * 3600 + 1800)));
         return value;
     }
     v.as_ref().map(|x| x.0.clone()).unwrap_or_default()
+}
+
+/// this visitor id gets no whole songs: the next request takes a new one (unless another
+/// thread has already seen to it)
+fn drop_visitor(bad: &str) {
+    let mut v = VISITOR.lock().unwrap();
+    if v.as_ref().is_some_and(|x| x.0 == bad) {
+        *v = None;
+    }
+}
+
+/// after no visitor id got a whole song, songs are asked for with one id only for this long
+const EASE_OFF: Duration = Duration::from_secs(3 * 60);
+static EASE_OFF_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+enum Refusal {
+    /// it is the visitor id's fault: another one may do better
+    Visitor(String),
+    /// "confirm you're not a bot": rarely the id's fault, more often the whole connection's
+    Bot(String),
+    /// the video's or the network's
+    Final(String),
+}
+
+/// ask with one visitor id after another, up to `tries` of them
+fn with_visitors<T>(tries: usize, visitor: impl Fn() -> String, drop_it: impl Fn(&str), ask: impl Fn(&str) -> Result<T, Refusal>) -> Result<T, String> {
+    let mut why = String::new();
+    let mut bots = 0;
+    for _ in 0..tries {
+        let id = visitor();
+        match ask(&id) {
+            Ok(t) => return Ok(t),
+            Err(Refusal::Final(e)) => return Err(e),
+            Err(Refusal::Visitor(e)) => why = e,
+            Err(Refusal::Bot(e)) => {
+                why = e;
+                bots += 1;
+            }
+        }
+        drop_it(&id);
+        if bots == 2 {
+            break;
+        }
+    }
+    Err(why)
 }
 
 fn player(p: &Profile, video_id: &str, visitor: &str) -> Result<Value, String> {
@@ -504,7 +552,7 @@ fn player(p: &Profile, video_id: &str, visitor: &str) -> Result<Value, String> {
     if !visitor.is_empty() {
         headers.push(("x-goog-visitor-id", visitor));
     }
-    post_json("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &headers, &body).map_err(|e| e.replace("www.youtube.com ответил", "YouTube ответил"))
+    super::http::post_json_with(super::http::client_without_cookies(), "https://www.youtube.com/youtubei/v1/player?prettyPrint=false", &headers, &body).map_err(|e| e.replace("www.youtube.com ответил", "YouTube ответил"))
 }
 
 pub fn playability_problem(r: &Value) -> Option<String> {
@@ -544,7 +592,6 @@ pub fn best_format_of(r: &Value, order: &[u32]) -> Option<(u32, String, String, 
 }
 
 static RESOLVED: Mutex<Option<HashMap<String, DirectStream>>> = Mutex::new(None);
-static LAST_GOOD: Mutex<usize> = Mutex::new(0);
 
 /// The remembered address of a video's sound did not play (it belongs to the connection it was
 /// given to: another VPN, another network): the next time a new one is asked for
@@ -567,41 +614,84 @@ pub fn resolve_audio_in(video_id: &str, order: &[u32]) -> Result<DirectStream, S
             return Ok(known);
         }
     }
-    let first_try = *LAST_GOOD.lock().unwrap();
-    let profiles = [first_try, 1 - first_try];
     let mut failures = Vec::new();
-    for &i in &profiles {
-        let p = PROFILES[i];
-        let attempt = (|| {
-            let mut r = player(p, video_id, &visitor_data())?;
-            if r.pointer("/playabilityStatus/status").and_then(Value::as_str) == Some("LOGIN_REQUIRED") {
-                // a fresh visitor id often clears the "confirm you're not a bot" answer
-                *VISITOR.lock().unwrap() = None;
-                r = player(p, video_id, &visitor_data())?;
+    for (p, tries) in PROFILES {
+        let main = tries > 1;
+        let easing_off = EASE_OFF_UNTIL.lock().unwrap().is_some_and(|t| Instant::now() < t);
+        let refused = std::cell::Cell::new(false);
+        // the backup app's addresses are cut whoever asks: that says nothing about the id
+        let drop_it = |id: &str| {
+            if main {
+                refused.set(true);
+                drop_visitor(id);
             }
+        };
+        let attempt = with_visitors(if easing_off { 1 } else { tries }, visitor_data, drop_it, |visitor| {
+            let r = player(p, video_id, visitor).map_err(Refusal::Final)?;
             if let Some(problem) = playability_problem(&r) {
-                return Err(problem);
+                let bot = problem.split(|c: char| !c.is_alphanumeric()).any(|w| w == "bot");
+                return Err(if bot { Refusal::Bot(problem) } else { Refusal::Final(problem) });
             }
-            let (itag, url, mime, bitrate) = best_format_of(&r, order).ok_or("нет прямых аудиоформатов")?;
+            let (itag, url, mime, bitrate) = best_format_of(&r, order).ok_or_else(|| Refusal::Final("нет прямых аудиоформатов".into()))?;
             let expires = url::Url::parse(&url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "expire").and_then(|(_, v)| v.parse::<u64>().ok())).map(|s| std::time::UNIX_EPOCH + Duration::from_secs(s));
             let codec = if mime.contains("opus") || mime.contains("webm") { "opus" } else { "aac" };
+            // an address that gives only the first minute is no way to play the song
+            crate::media_server::google_gives_the_end(&url).map_err(Refusal::Visitor)?;
             Ok(DirectStream { url, codec, bitrate: if bitrate > 0.0 { bitrate } else { 160_000.0 }, itag, user_agent: p.user_agent, expires })
-        })();
+        });
         match attempt {
             Ok(s) => {
-                *LAST_GOOD.lock().unwrap() = i;
+                *EASE_OFF_UNTIL.lock().unwrap() = None;
                 RESOLVED.lock().unwrap().get_or_insert_with(HashMap::new).insert(video_id.to_string(), s.clone());
                 return Ok(s);
             }
-            Err(e) => failures.push(format!("{}: {e}", p.client_name)),
+            Err(e) => {
+                if refused.get() && !easing_off {
+                    *EASE_OFF_UNTIL.lock().unwrap() = Some(Instant::now() + EASE_OFF);
+                }
+                failures.push(format!("{}: {e}", p.client_name));
+            }
         }
     }
     Err(format!("YouTube не отдал звук ({})", failures.join("; ")))
 }
 
+/// forget the visitor id and the addresses, as after a restart
+#[cfg(test)]
+pub fn start_anew() {
+    *VISITOR.lock().unwrap() = None;
+    *RESOLVED.lock().unwrap() = None;
+    *EASE_OFF_UNTIL.lock().unwrap() = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// one visitor id gets only the first minute of every song: the next ids are tried, but not
+    /// for a video that no id will get
+    #[test]
+    fn a_visitor_that_gets_cut_songs_is_replaced() {
+        use std::cell::{Cell, RefCell};
+        let given = Cell::new(0);
+        let dropped = RefCell::new(Vec::new());
+        let next = || {
+            given.set(given.get() + 1);
+            format!("v{}", given.get())
+        };
+        let drop_it = |id: &str| dropped.borrow_mut().push(id.to_string());
+        let cut = |id: &str| if id == "v3" { Ok("whole") } else { Err(Refusal::Visitor("403".into())) };
+        assert_eq!(with_visitors(6, next, drop_it, cut), Ok("whole"));
+        assert_eq!(*dropped.borrow(), ["v1", "v2"], "the good one is kept");
+        given.set(3);
+        assert_eq!(with_visitors(2, next, drop_it, cut), Err("403".into()));
+        given.set(0);
+        assert_eq!(with_visitors::<()>(6, next, drop_it, |_| Err(Refusal::Final("private".into()))), Err("private".into()));
+        assert_eq!(given.get(), 1);
+        given.set(0);
+        assert_eq!(with_visitors::<()>(6, next, drop_it, |_| Err(Refusal::Bot("not a bot".into()))), Err("not a bot".into()));
+        assert_eq!(given.get(), 2, "a connection taken for a bot is not asked for more and more");
+    }
 
     fn fixture(name: &str) -> Value {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/services/youtube").join(name);

@@ -398,7 +398,8 @@ class JamEngine {
     player.unsteered(() => {
       switch (req.do) {
         case "toggle":
-          if (req.playing !== (s.status === "playing")) player.toggle();
+          // a song on its way plays by itself
+          if (req.playing !== (s.status === "playing") && !(req.playing && s.status === "loading")) player.toggle();
           return;
         case "next":
           return player.next();

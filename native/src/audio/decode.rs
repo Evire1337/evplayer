@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
-use symphonia::core::errors::Error as SymError;
+use symphonia::core::errors::{Error as SymError, SeekErrorKind};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
@@ -60,6 +60,9 @@ pub struct Track {
     /// the ring ran dry before the end (the network is slow)
     pub starved: AtomicBool,
     pub failed: Mutex<Option<String>>,
+    /// it broke off in the middle: the song waiting on the other deck does not take over, the
+    /// player takes this one up again
+    pub broken: AtomicBool,
     /// what the sound is, for the person to see ("aac 128 кбит/с")
     pub codec: Mutex<String>,
     /// part of the song fetched so far, for the progress bar
@@ -77,6 +80,7 @@ impl Track {
             ended: AtomicBool::new(false),
             starved: AtomicBool::new(false),
             failed: Mutex::new(None),
+            broken: AtomicBool::new(false),
             codec: Mutex::new(String::new()),
             remote: Mutex::new(None),
         })
@@ -89,6 +93,12 @@ impl Track {
     pub fn duration_ms(&self) -> Option<f64> {
         let f = self.frames.load(Ordering::Relaxed);
         (f > 0).then(|| f as f64 * 1000.0 / self.rate.load(Ordering::Relaxed).max(1) as f64)
+    }
+
+    /// the sound stops before the song's end; what is decoded still plays
+    fn break_off(&self) {
+        *self.failed.lock().unwrap() = Some("Поток прервался".into());
+        self.broken.store(true, Ordering::Relaxed);
     }
 
     pub fn error(&self) -> Option<String> {
@@ -131,13 +141,16 @@ fn codec_name(id: symphonia::core::codecs::audio::AudioCodecId) -> &'static str 
     }
 }
 
-fn open_decoding(opened: Opened, ext: Option<&str>) -> Result<(Decoding, String), String> {
+fn open_decoding(opened: Opened, ext: Option<&str>) -> Result<(Decoding, String), SeekFailed> {
     let mut hint = Hint::new();
     if let Some(e) = ext {
         hint.with_extension(e);
     }
     let mss = MediaSourceStream::new(opened.media, MediaSourceStreamOptions::default());
-    let format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| format!("формат не распознан: {e}"))?;
+    let format = symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default()).map_err(|e| match e {
+        SymError::IoError(e) if e.kind() != std::io::ErrorKind::UnexpectedEof => SeekFailed::Broke(e.to_string()),
+        e => SeekFailed::Refused(format!("формат не распознан: {e}")),
+    })?;
     let track = format.default_track(TrackType::Audio).ok_or("в файле нет звука")?;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("в файле нет звука")?.clone();
     let track_id = track.id;
@@ -245,7 +258,7 @@ fn run(spec: Spec, start_ms: f64, mut ring: rtrb::Producer<Block>, track: Arc<Tr
     *track.remote.lock().unwrap() = opened.remote.clone();
     let (mut d, name) = match open_decoding(opened, ext.as_deref()) {
         Ok(x) => x,
-        Err(e) => return fail(&track, e),
+        Err(e) => return fail(&track, e.to_string()),
     };
     *track.codec.lock().unwrap() = name;
     track.rate.store(d.rate, Ordering::Relaxed);
@@ -265,6 +278,8 @@ fn run(spec: Spec, start_ms: f64, mut ring: rtrb::Producer<Block>, track: Arc<Tr
     let mut interleaved: Vec<f32> = Vec::new();
     let mut pending_seek = (start_ms > 0.0).then_some((start_ms, epoch));
     let mut finished = false;
+    // a jump led nowhere: the end goes into the ring as soon as there is room
+    let mut ending = false;
 
     loop {
         // commands first: a jump or the end
@@ -289,6 +304,11 @@ fn run(spec: Spec, start_ms: f64, mut ring: rtrb::Producer<Block>, track: Arc<Tr
         if let Some((ms, e)) = pending_seek.take() {
             epoch = e;
             finished = false;
+            ending = false;
+            // an earlier jump may have broken off; this one may do better
+            if track.broken.swap(false, Ordering::Relaxed) {
+                *track.failed.lock().unwrap() = None;
+            }
             match seek(&mut d, ms) {
                 Ok(at_frame) => {
                     let want = (ms / 1000.0 * d.rate as f64) as u64;
@@ -299,8 +319,31 @@ fn run(spec: Spec, start_ms: f64, mut ring: rtrb::Producer<Block>, track: Arc<Tr
                         _ => 0,
                     };
                 }
-                Err(e) => {
+                // The place could not be fetched. Playing on from wherever the reader is would
+                // start a song taken up after a break from its beginning: it has broken off,
+                // and the player looks for another source
+                Err(why @ (SeekFailed::Broke(_) | SeekFailed::PastTheEnd)) => {
+                    let broke = match why {
+                        SeekFailed::Broke(e) => Some(e),
+                        _ => None,
+                    };
+                    if !track.ready.load(Ordering::Relaxed) {
+                        return fail(&track, format!("не читается: {}", broke.as_deref().unwrap_or("эта запись короче")));
+                    }
+                    if let Some(e) = broke {
+                        eprintln!("[decoder] stream broke at a jump: {e}");
+                        track.break_off();
+                    }
+                    next_pos = (ms.max(0.0) / 1000.0 * d.rate as f64) as u64;
+                    skip = 0;
+                    ending = true;
+                }
+                Err(SeekFailed::Refused(e)) => {
                     eprintln!("[decoder] seek: {e}");
+                    // a song that is to start later in: read through up to there
+                    if !track.ready.load(Ordering::Relaxed) {
+                        skip = ((ms / 1000.0 * d.rate as f64) as u64).saturating_sub(next_pos);
+                    }
                 }
             }
             block = Block::new(epoch, next_pos + skip);
@@ -313,6 +356,13 @@ fn run(spec: Spec, start_ms: f64, mut ring: rtrb::Producer<Block>, track: Arc<Tr
                 Ok(Command::Seek(ms, e)) => pending_seek = Some((ms, e)),
                 Err(RecvTimeoutError::Timeout) => {}
             }
+            continue;
+        }
+
+        if ending {
+            flush_end(&mut ring, &mut block, &track);
+            ending = false;
+            finished = true;
             continue;
         }
 
@@ -340,7 +390,7 @@ fn run(spec: Spec, start_ms: f64, mut ring: rtrb::Producer<Block>, track: Arc<Tr
                 }
                 // the middle of a song broke off (the network): what was heard stays heard
                 eprintln!("[decoder] stream broke: {e}");
-                *track.failed.lock().unwrap() = Some("Поток прервался".into());
+                track.break_off();
                 flush_end(&mut ring, &mut block, &track);
                 finished = true;
                 continue;
@@ -455,8 +505,38 @@ fn flush_end(ring: &mut rtrb::Producer<Block>, block: &mut Block, track: &Track)
     track.ready.store(true, Ordering::Relaxed);
 }
 
+enum SeekFailed {
+    /// the bytes there did not come
+    Broke(String),
+    /// the song is shorter than that
+    PastTheEnd,
+    /// the format cannot jump there; the reader stays where it was
+    Refused(String),
+}
+
+impl From<String> for SeekFailed {
+    fn from(e: String) -> Self {
+        Self::Refused(e)
+    }
+}
+
+impl From<&str> for SeekFailed {
+    fn from(e: &str) -> Self {
+        Self::Refused(e.into())
+    }
+}
+
+impl std::fmt::Display for SeekFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Broke(e) | Self::Refused(e) => f.write_str(e),
+            Self::PastTheEnd => f.write_str("past the end"),
+        }
+    }
+}
+
 /// jump the reader near `ms`; returns the frame it landed on (the rest is skipped by frames)
-fn seek(d: &mut Decoding, ms: f64) -> Result<u64, String> {
+fn seek(d: &mut Decoding, ms: f64) -> Result<u64, SeekFailed> {
     let secs = (ms / 1000.0).max(0.0);
     let reset = |d: &mut Decoding| match &mut d.codec {
         Codec::Sym(dec) => dec.reset(),
@@ -465,9 +545,18 @@ fn seek(d: &mut Decoding, ms: f64) -> Result<u64, String> {
     if let Some(list) = d.playlist.clone() {
         // a joined HLS stream cannot seek: it is started again at the piece holding the time
         let (piece, start) = source::piece_at(&list, secs);
-        let reader = source::HlsReader::new(&list, piece);
-        let opened = Opened { media: Box::new(reader), playlist: Some(list), starts_at: start, remote: None };
-        let (nd, _) = open_decoding(opened, None)?;
+        let open_at = |piece: usize, start: f64| {
+            let reader = source::HlsReader::new(&list, piece);
+            let broke = reader.broke.clone();
+            open_decoding(Opened { media: Box::new(reader), playlist: Some(list.clone()), starts_at: start, remote: None }, None)
+                .map_err(|e| if broke.load(Ordering::Relaxed) { SeekFailed::Broke(e.to_string()) } else { e })
+        };
+        let (nd, start) = match open_at(piece, start) {
+            Ok((nd, _)) => (nd, start),
+            // Ogg pieces: only the first says what the sound is. Read through from the beginning
+            Err(SeekFailed::Refused(_)) if piece > 0 => (open_at(0, 0.0)?.0, 0.0),
+            Err(e) => return Err(e),
+        };
         *d = nd;
         return Ok((start * d.rate as f64) as u64);
     }
@@ -483,7 +572,10 @@ fn seek(d: &mut Decoding, ms: f64) -> Result<u64, String> {
             };
             Ok(frame)
         }
-        Err(e) => Err(e.to_string()),
+        Err(SymError::SeekError(SeekErrorKind::OutOfRange)) => Err(SeekFailed::PastTheEnd),
+        Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => Err(SeekFailed::PastTheEnd),
+        Err(SymError::IoError(e)) => Err(SeekFailed::Broke(e.to_string())),
+        Err(e) => Err(SeekFailed::Refused(e.to_string())),
     }
 }
 
@@ -491,14 +583,11 @@ fn seek(d: &mut Decoding, ms: f64) -> Result<u64, String> {
 mod tests {
     use super::*;
 
-    /// a WAVE file of a known tone, decoded through the whole path: blocks, positions, the end
-    #[test]
-    fn decodes_a_file_into_blocks() {
+    /// a WAVE file of a known tone, the right channel the left one inverted
+    fn tone(name: &str, rate: u32, frames: usize) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join("evplayer-native-decode-test");
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("tone.wav");
-        let rate = 22_050u32;
-        let frames = rate as usize * 2; // two seconds
+        let path = dir.join(name);
         let mut wav = Vec::new();
         let data_len = (frames * 2 * 2) as u32;
         wav.extend_from_slice(b"RIFF");
@@ -519,6 +608,15 @@ mod tests {
             wav.extend_from_slice(&(-s).to_le_bytes());
         }
         std::fs::write(&path, wav).unwrap();
+        path
+    }
+
+    /// a WAVE file of a known tone, decoded through the whole path: blocks, positions, the end
+    #[test]
+    fn decodes_a_file_into_blocks() {
+        let rate = 22_050u32;
+        let frames = rate as usize * 2; // two seconds
+        let path = tone("tone.wav", rate, frames);
 
         let (prod, mut cons) = rtrb::RingBuffer::<Block>::new(8);
         let dec = Decoder::start(Spec::File(path), 0.0, prod);
@@ -560,5 +658,130 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
         }
+    }
+
+    /// YouTube gave the first minute of a song and refused the rest: taken up again after the
+    /// break, the song must not start from its beginning, and a jump there ends in an error
+    #[test]
+    fn a_place_that_does_not_come_is_a_break_not_the_beginning() {
+        let rate = 22_050u32;
+        let path = tone("breaks.wav", rate, rate as usize * 20);
+        let spec = Spec::BreaksAt(path, rate as u64 * 4 * 10); // ten seconds of twenty
+        let wait = |done: &dyn Fn() -> bool| {
+            let since = std::time::Instant::now();
+            while !done() {
+                assert!(since.elapsed() < Duration::from_secs(10), "nothing happened");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        let (prod, mut cons) = rtrb::RingBuffer::<Block>::new(8);
+        let dec = Decoder::start(spec.clone(), 15_000.0, prod);
+        wait(&|| dec.track.error().is_some() || dec.track.ready.load(Ordering::Relaxed));
+        assert!(dec.track.error().is_some());
+        assert!(cons.pop().is_err(), "sound from another place of the song");
+
+        let (prod, mut cons) = rtrb::RingBuffer::<Block>::new(8);
+        let dec = Decoder::start(spec, 0.0, prod);
+        wait(&|| dec.track.ready.load(Ordering::Relaxed));
+        let epoch = dec.seek(15_000.0);
+        let last = std::cell::RefCell::new(None);
+        let cons = std::cell::RefCell::new(&mut cons);
+        wait(&|| {
+            while let Ok(b) = cons.borrow_mut().pop() {
+                if b.epoch == epoch {
+                    *last.borrow_mut() = Some((b.pos, b.len, b.end));
+                }
+            }
+            last.borrow().is_some()
+        });
+        assert_eq!(*last.borrow(), Some((rate as u64 * 15, 0, true)));
+        assert!(dec.track.error().is_some());
+        // and a jump back to what is there plays, without the old error
+        let epoch = dec.seek(1_000.0);
+        *last.borrow_mut() = None;
+        wait(&|| {
+            while let Ok(b) = cons.borrow_mut().pop() {
+                if b.epoch == epoch {
+                    last.borrow_mut().get_or_insert((b.pos, b.len, b.end));
+                }
+            }
+            last.borrow().is_some()
+        });
+        assert_eq!(*last.borrow(), Some((rate as u64, BLOCK as u16, false)));
+        assert!(dec.track.error().is_none());
+    }
+
+    /// paused, nobody takes from the ring: a jump that broke off still tells so once the song
+    /// plays on, however long that takes (the end used to be thrown away after four seconds)
+    #[test]
+    fn a_jump_that_broke_while_paused_is_told_later() {
+        let rate = 22_050u32;
+        let path = tone("paused.wav", rate, rate as usize * 20);
+        let (prod, mut cons) = rtrb::RingBuffer::<Block>::new(8);
+        let dec = Decoder::start(Spec::BreaksAt(path, rate as u64 * 4 * 10), 0.0, prod);
+        let since = std::time::Instant::now();
+        while cons.slots() < 8 {
+            assert!(since.elapsed() < Duration::from_secs(10), "the ring did not fill");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let epoch = dec.seek(15_000.0);
+        std::thread::sleep(Duration::from_millis(4_500));
+        let since = std::time::Instant::now();
+        loop {
+            assert!(since.elapsed() < Duration::from_secs(10), "the end never came");
+            match cons.pop() {
+                Ok(b) if b.epoch == epoch => break assert!(b.end),
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+        assert!(dec.track.broken.load(Ordering::Relaxed));
+    }
+
+    /// a jump in an HLS song: a piece that does not come is a break; one that does not say what
+    /// the sound is (Ogg) means the song is read from its first piece
+    #[test]
+    fn a_jump_between_pieces() {
+        let rate = 22_050u32;
+        let wav = std::fs::read(tone("piece.wav", rate, rate as usize)).unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for req in server.incoming_requests() {
+                let (status, body) = match req.url() {
+                    "/first" => (200, wav.clone()),
+                    "/bare" => (200, vec![0u8; 4000]),
+                    _ => (403, vec![]),
+                };
+                let _ = req.respond(tiny_http::Response::from_data(body).with_status_code(status));
+            }
+        });
+        let jump = |second: &str| {
+            let at = |p: &str| (url::Url::parse(&format!("http://127.0.0.1:{port}/{p}")).unwrap(), 1.0);
+            let list = source::Playlist { init: None, pieces: vec![at("first"), at(second)] };
+            let media = Box::new(source::HlsReader::new(&list, 0));
+            let (mut d, _) = open_decoding(Opened { media, playlist: Some(list), starts_at: 0.0, remote: None }, None).unwrap_or_else(|e| panic!("{e}"));
+            seek(&mut d, 1_500.0)
+        };
+        assert!(matches!(jump("refused"), Err(SeekFailed::Broke(_))));
+        assert!(matches!(jump("bare"), Ok(0)));
+        assert!(matches!(jump("first"), Ok(at) if at == rate as u64));
+    }
+
+    /// a copy shorter than the place wanted is not this song from its beginning
+    #[test]
+    fn a_start_past_the_end_is_refused() {
+        let rate = 22_050u32;
+        let path = tone("short.wav", rate, rate as usize * 2);
+        let (prod, mut cons) = rtrb::RingBuffer::<Block>::new(8);
+        let dec = Decoder::start(Spec::File(path), 5_000.0, prod);
+        let since = std::time::Instant::now();
+        while dec.track.error().is_none() && !dec.track.ready.load(Ordering::Relaxed) {
+            assert!(since.elapsed() < Duration::from_secs(10), "nothing happened");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(dec.track.error().is_some());
+        assert!(cons.pop().is_err());
     }
 }

@@ -10,11 +10,16 @@ import { Listening } from "./listening";
 import { obeySystemButtons, showInSystem } from "./mediaSession";
 import { similarTracks, songKey } from "./radio";
 import type { PlayerAction, Steer } from "./steer";
+import { forgetYouTubeAudio } from "@/services/youtube/direct";
 import { useSettings } from "@/settings/store";
 import { currentSource, type PlaySource } from "@/stats/playSource";
 
 /** a song that cannot be played gives way to the next one after this long */
 export const SKIP_BROKEN_AFTER_MS = 500;
+/** a song that broke off in the middle is taken up again after these waits */
+const TAKE_UP_AFTER_MS = [0, 2000, 5000];
+/** this many breaks at about the same place, and the next song plays */
+const MAX_BREAKS = 3;
 /** this many broken songs in a row stop the player (no internet, a service down) */
 const MAX_FAILED_IN_A_ROW = 5;
 
@@ -58,6 +63,9 @@ class PlayerEngine {
   private prepareSkip: string | null = null;
   private fadeTimer: ReturnType<typeof setTimeout> | undefined;
   private failedToken = -1;
+  private breaks = 0;
+  private brokeAt = 0;
+  private takingUp = false;
   private skipTimer: ReturnType<typeof setTimeout> | undefined;
   private radioBusy = false;
   private playWhenExtended = false;
@@ -155,7 +163,8 @@ class PlayerEngine {
       if (this.graph.active || needsSoundGraph()) this.graph.resume();
     });
     a.addEventListener("timeupdate", () => {
-      if (!isCur()) return;
+      // a song let go reports 0 once more
+      if (!isCur() || !a.getAttribute("src")) return;
       const pos = a.currentTime * 1000;
       usePlayer.setState({ positionMs: pos });
       this.listening.heard(pos, !a.paused, usePlayer.getState().durationMs);
@@ -185,12 +194,13 @@ class PlayerEngine {
       else this.advance(false);
     });
     a.addEventListener("error", () => {
+      forgetYouTubeAudio(a.getAttribute("src") ?? "");
       if (deck === this.spare) {
         this.prepareFailed();
         return;
       }
       if (!isCur() || !a.getAttribute("src")) return;
-      if (usePlayer.getState().status !== "loading") this.failed("Не удалось воспроизвести трек");
+      if (usePlayer.getState().status !== "loading") this.brokeOff("Не удалось воспроизвести трек");
     });
   }
 
@@ -245,7 +255,7 @@ class PlayerEngine {
       this.listening.sourceIds = new Set(this.listening.source ? tracks.map((t) => t.id) : []);
       this.dropPrepared();
     }
-    this.toggle();
+    if (s.status !== "loading") this.toggle();
   }
 
   /** last session's queue, shown paused until play is pressed */
@@ -337,6 +347,9 @@ class PlayerEngine {
     const { status } = usePlayer.getState();
     if (status === "playing") this.pause();
     else if (status === "paused") this.resume();
+    // a song just pressed is only on its way (a double click presses it twice); one being taken
+    // up after a break has played, and can be paused
+    else if (status === "loading" && this.takingUp) this.putOff();
     else if (status === "error" || status === "idle") {
       const track = currentTrack();
       if (track) void this.load(track);
@@ -348,6 +361,16 @@ class PlayerEngine {
     // full level and waits on pause (it used to stay half-done, and the player hung)
     if (this.transitioning) this.finishTransition();
     this.cur.audio.pause();
+  }
+
+  /** the song waits, not loaded; it starts (at `resumeAt`) when play is pressed */
+  private putOff(): void {
+    this.loadToken++;
+    this.loadAbort?.abort();
+    clearTimeout(this.skipTimer);
+    this.dropPrepared();
+    unload(this.cur);
+    usePlayer.setState({ status: "idle" });
   }
 
   private resume(): void {
@@ -377,6 +400,9 @@ class PlayerEngine {
   private seekTo(ms: number): void {
     if (!Number.isFinite(ms)) return;
     const target = Math.max(0, ms);
+    const { status } = usePlayer.getState();
+    // not playing yet: that is where it starts
+    if (status === "loading" || status === "idle") this.resumeAt = target;
     this.cur.audio.currentTime = target / 1000;
     this.listening.jumped(target);
     usePlayer.setState({ positionMs: target });
@@ -415,6 +441,12 @@ class PlayerEngine {
       return;
     }
     if (i === state.index && !manual) {
+      // broken off near its end: nothing is left to play again
+      if (this.cur.audio.error) {
+        this.resumeAt = 0;
+        void this.load(state.queue[i]);
+        return;
+      }
       this.seekTo(0);
       this.resume();
       return;
@@ -458,6 +490,8 @@ class PlayerEngine {
 
   /** what happens when a song starts, however it started */
   private begin(track: Track): void {
+    this.breaks = 0;
+    this.brokeAt = 0;
     this.listening.start(track);
     showInSystem(track);
     if (!this.firstTrack) useEffects.setState(effectsForNextTrack(useEffects.getState()));
@@ -468,8 +502,35 @@ class PlayerEngine {
     if (!this.following && st.index >= st.queue.length - 2 && st.repeat === "off" && useSettings.getState().autoplay) void this.extendWithSimilar(false);
   }
 
-  private async load(track: Track): Promise<void> {
+  /**
+   * The song on now broke off in the middle (the address ran out during a long pause, the
+   * network was away): it is taken up again from there. Only when that keeps happening does
+   * the next song play.
+   */
+  private brokeOff(message: string): void {
+    const { positionMs, durationMs, status } = usePlayer.getState();
+    const track = currentTrack();
+    // a broken stream can report itself twice (the audio element and the stream reader)
+    if (!track || status === "loading" || status === "error" || status === "idle") return;
+    if (positionMs > this.brokeAt + 30_000) this.breaks = 0;
+    // so close to the end there is nothing worth going back for
+    if (status === "playing" && durationMs > 0 && positionMs > durationMs - 3000) return this.advance(false);
+    if (this.breaks >= MAX_BREAKS) return this.failed(message);
+    this.breaks++;
+    this.brokeAt = positionMs;
+    this.resumeAt = positionMs;
+    if (status === "paused") {
+      // it stays paused, and goes on from here when play is pressed
+      this.putOff();
+      return;
+    }
+    void this.load(track, 1);
+  }
+
+  /** `again`: which try this is to take the song up where it broke off (the same listen); 0: a new one */
+  private async load(track: Track, again = 0): Promise<void> {
     const token = ++this.loadToken;
+    this.takingUp = again > 0;
     this.loadAbort?.abort();
     const controller = new AbortController();
     this.loadAbort = controller;
@@ -477,8 +538,10 @@ class PlayerEngine {
     this.dropPrepared();
     this.prepareSkip = null;
     unload(this.cur);
-    usePlayer.setState({ status: "loading", positionMs: 0, durationMs: track.durationMs, error: undefined, route: undefined, quality: undefined });
-    this.begin(track);
+    clearTimeout(this.skipTimer);
+    const from = again ? this.resumeAt : 0;
+    usePlayer.setState({ status: "loading", positionMs: from, durationMs: track.durationMs, error: undefined, route: undefined, quality: undefined });
+    if (!again) this.begin(track);
     try {
       // one way after another (another format, the same song on the other service) until
       // one really plays
@@ -489,7 +552,7 @@ class PlayerEngine {
         try {
           this.graph.setDeck(this.cur.audio, 1);
           await startDeck(this.cur, stream, () => this.applyEffects(), () => {
-            if (token === this.loadToken) this.failed("Поток прервался");
+            if (token === this.loadToken) this.brokeOff("Поток прервался");
           });
         } catch (error) {
           if (token !== this.loadToken) return;
@@ -510,6 +573,12 @@ class PlayerEngine {
       // the system did not let it start on its own (no click yet): not the song's fault
       if (error instanceof DOMException && error.name === "NotAllowedError") {
         usePlayer.setState({ status: "paused" });
+        return;
+      }
+      if (again && again < TAKE_UP_AFTER_MS.length) {
+        this.skipTimer = setTimeout(() => {
+          if (token === this.loadToken) void this.load(track, again + 1);
+        }, TAKE_UP_AFTER_MS[again]);
         return;
       }
       // the browser's own wording ("no supported source was found") means nothing to a listener
@@ -576,9 +645,14 @@ class PlayerEngine {
       const deck = this.spare;
       unload(deck);
       this.graph.setDeck(deck.audio, 0);
-      attach(deck, stream, () => this.prepared === prepared && this.prepareFailed());
+      attach(deck, stream, () => {
+        if (this.prepared === prepared) this.prepareFailed();
+        // it plays by now
+        else if (deck === this.cur && currentTrack()?.id === track.id) this.brokeOff("Поток прервался");
+      });
     } catch {
-      if (this.prepared === prepared) this.prepared = null;
+      // not asked for again on every tick until the end: it starts the full way at its turn
+      if (this.prepared === prepared) this.prepareFailed();
     }
   }
 

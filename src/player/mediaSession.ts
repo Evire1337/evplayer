@@ -1,4 +1,5 @@
 import type { Track } from "@/types";
+import { usePlayer } from "./store";
 
 // The system's own media controls (the flyout of Windows, media keys, a headset's buttons).
 
@@ -16,7 +17,8 @@ export function showInSystem(track: Track): void {
 export function obeySystemButtons(player: { toggle(): void; next(): void; prev(): void; seek(ms: number): void }): void {
   if (!("mediaSession" in navigator)) return;
   const ms = navigator.mediaSession;
-  ms.setActionHandler("play", () => player.toggle());
+  // a song on its way plays by itself
+  ms.setActionHandler("play", () => usePlayer.getState().status !== "loading" && player.toggle());
   ms.setActionHandler("pause", () => player.toggle());
   ms.setActionHandler("nexttrack", () => player.next());
   ms.setActionHandler("previoustrack", () => player.prev());

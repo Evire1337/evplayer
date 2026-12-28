@@ -730,3 +730,45 @@ fn net_soundcloud_stays_on_soundcloud() {
     let n = |k: u8| all.iter().filter(|x| x.0 == k).count();
     println!("SoundCloud {}, its other uploads {}, YouTube {}, nothing {}", n(0), n(1), n(2), n(3));
 }
+
+/// a song taken up again late in it plays from there: its address gives the song to the end
+#[test]
+#[ignore]
+fn net_youtube_gives_songs_to_the_end() {
+    init();
+    for q in ["rick astley never gonna give you up", "luis fonsi despacito", "psy gangnam style", "queen bohemian rhapsody"] {
+        let found = youtube::search(q).expect("search");
+        let id = youtube::video_id_of(&found[0].id).unwrap().to_string();
+        let d = youtube::resolve_audio(&id).expect("resolve");
+        let late = found[0].duration_ms - 10_000.0;
+        let (prod, mut cons) = rtrb::RingBuffer::<Block>::new(RING_BLOCKS);
+        let dec = Decoder::start(Spec::Http { url: d.url.clone(), user_agent: Some(d.user_agent.to_string()) }, late, prod);
+        let started = Instant::now();
+        let first = loop {
+            assert!(started.elapsed() < Duration::from_secs(30) && dec.track.error().is_none(), "{q}: {:?}", dec.track.error());
+            match cons.pop() {
+                Ok(b) => break b.pos as f64 * 1000.0 / dec.track.rate.load(Ordering::Relaxed) as f64,
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        println!("{q}: from {:.1} s of {:.1} in {:?}", first / 1000.0, found[0].duration_ms / 1000.0, started.elapsed());
+        assert!((first - late).abs() < 100.0);
+    }
+}
+
+/// whatever visitor id a start of the player happens to get, songs come whole
+#[test]
+#[ignore]
+fn net_youtube_any_visitor_gets_whole_songs() {
+    init();
+    for i in 0..8 {
+        youtube::start_anew();
+        for id in ["kJQP7kiw5Fk", "JGwWNGJdvx8"] {
+            let started = Instant::now();
+            let d = youtube::resolve_audio(id).unwrap_or_else(|e| panic!("start {i}: {e}"));
+            println!("start {i} {id}: itag {} in {:?}", d.itag, started.elapsed());
+            assert!(d.user_agent.starts_with("Mozilla"));
+            crate::media_server::google_gives_the_end(&d.url).unwrap();
+        }
+    }
+}

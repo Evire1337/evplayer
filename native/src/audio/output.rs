@@ -306,12 +306,14 @@ impl Mixer {
                     let input = deck.feed.input.as_ref().unwrap();
                     if deck.feed.draining {
                         // the song is over
+                        // broken off in the middle: the player takes it up again, the next song waits
+                        let broken = input.track.broken.load(Ordering::Relaxed);
                         input.track.ended.store(true, Ordering::Relaxed);
                         input.track.starved.store(false, Ordering::Relaxed);
                         deck.playing = false;
                         deck.feed.draining = false;
                         let other = 1 - d;
-                        if self.decks[other].armed && self.decks[other].feed.input.is_some() {
+                        if !broken && self.decks[other].armed && self.decks[other].feed.input.is_some() {
                             let o = &mut self.decks[other];
                             o.armed = false;
                             o.playing = true;
@@ -461,6 +463,24 @@ mod tests {
         m.render(&mut out, 2);
         assert_eq!(shared.switched.load(Ordering::Relaxed), 1);
         assert!(tb.pos.load(Ordering::Relaxed) > 0, "the next song started on its own");
+    }
+
+    #[test]
+    fn a_song_that_broke_off_does_not_start_the_next_one() {
+        let (mut m, mut cmds, shared) = setup();
+        let (a, ta) = deck(0.25, 1);
+        let (b, tb) = deck(0.75, 4);
+        ta.broken.store(true, Ordering::Relaxed);
+        let _ = cmds.push(Cmd::Load(0, a));
+        let _ = cmds.push(Cmd::Load(1, b));
+        let _ = cmds.push(Cmd::Play(0, true));
+        let _ = cmds.push(Cmd::Arm(1, true));
+        let mut out = vec![0f32; 2048 * 2];
+        m.render(&mut out, 2);
+        m.render(&mut out, 2);
+        assert!(ta.ended.load(Ordering::Relaxed), "the player is told");
+        assert_eq!(shared.switched.load(Ordering::Relaxed), 0);
+        assert_eq!(tb.pos.load(Ordering::Relaxed), 0);
     }
 
     #[test]

@@ -151,7 +151,7 @@ fn fetch_file(url: &url::Url, out: &mut File, stop: &AtomicBool, allowed: fn(&ur
             while start < total {
                 check(stop)?;
                 let (a, b, _) = google_piece(url, Some(&format!("bytes={start}-"))).ok_or("плохой диапазон")?;
-                let reply = ok_reply(get(&google_piece_url(url, a, b), allowed)?.send().map_err(|e| e.to_string())?)?;
+                let reply = ok_reply(get(&google_piece_url(url, a, b), allowed)?.send().map_err(|e| e.without_url().to_string())?)?;
                 pour(reply, out, stop, |_| {})?;
                 start = b + 1;
                 progress(start, total);
@@ -159,7 +159,7 @@ fn fetch_file(url: &url::Url, out: &mut File, stop: &AtomicBool, allowed: fn(&ur
             return Ok(());
         }
     }
-    let reply = ok_reply(get(url, allowed)?.send().map_err(|e| e.to_string())?)?;
+    let reply = ok_reply(get(url, allowed)?.send().map_err(|e| e.without_url().to_string())?)?;
     let total = reply.content_length().unwrap_or(0);
     let done = std::cell::Cell::new(0u64);
     pour(reply, out, stop, |n| {
@@ -172,7 +172,7 @@ fn fetch_file(url: &url::Url, out: &mut File, stop: &AtomicBool, allowed: fn(&ur
 }
 
 fn fetch_hls(url: &url::Url, out: &mut File, stop: &AtomicBool, allowed: fn(&url::Url) -> bool, progress: &dyn Fn(u64, u64)) -> Result<(), Failure> {
-    let text = ok_reply(get(url, allowed)?.send().map_err(|e| e.to_string())?)?.text().map_err(|e| e.to_string())?;
+    let text = ok_reply(get(url, allowed)?.send().map_err(|e| e.without_url().to_string())?)?.text().map_err(|e| e.without_url().to_string())?;
     let pieces = playlist_pieces(&text, url).map_err(|e| format!("поток нельзя сохранить: {e}"))?;
     if !pieces.iter().all(allowed) {
         return Err(Failure::Other("часть потока на неразрешённом адресе".into()));
@@ -180,7 +180,7 @@ fn fetch_hls(url: &url::Url, out: &mut File, stop: &AtomicBool, allowed: fn(&url
     let count = pieces.len() as u64;
     for (i, piece) in pieces.iter().enumerate() {
         check(stop)?;
-        let reply = ok_reply(get(piece, allowed)?.send().map_err(|e| e.to_string())?)?;
+        let reply = ok_reply(get(piece, allowed)?.send().map_err(|e| e.without_url().to_string())?)?;
         pour(reply, out, stop, |_| {})?;
         progress(i as u64 + 1, count);
     }

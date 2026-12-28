@@ -52,18 +52,30 @@ pub fn is_open_host(url: &url::Url) -> bool {
     })
 }
 
+fn build(cookies: bool) -> reqwest::Client {
+    crate::userproxy::apply(reqwest::Client::builder())
+        .cookie_store(cookies)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
+        .build()
+        .expect("http client")
+}
+
 pub fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        crate::userproxy::apply(reqwest::Client::builder())
-            .cookie_store(true)
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(60))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
-            .build()
-            .expect("http client")
-    })
+    CLIENT.get_or_init(|| build(true))
 }
+
+/// Keeps no cookies. YouTube remembers its visitor in one: asked for a new visitor id with it,
+/// it gives the same id again (src/services/youtube/direct.ts).
+fn client_without_cookies() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| build(false))
+}
+
+/// the page asks for a request without cookies with this header
+const NO_COOKIES_HEADER: &str = "x-evplayer-no-cookies";
 
 fn cors(headers: &mut HeaderMap) {
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
@@ -125,10 +137,11 @@ pub async fn handle(request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         return plain(StatusCode::FORBIDDEN, "host not allowed");
     }
     let method = reqwest::Method::from_bytes(request.method().as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut builder = client().request(method, url);
+    let client = if request.headers().contains_key(NO_COOKIES_HEADER) { client_without_cookies() } else { client() };
+    let mut builder = client.request(method, url);
     for (name, value) in request.headers() {
         let lower = name.as_str().to_ascii_lowercase();
-        if SKIP_REQUEST_HEADERS.contains(&lower.as_str()) || lower.starts_with("sec-") {
+        if SKIP_REQUEST_HEADERS.contains(&lower.as_str()) || lower.starts_with("sec-") || lower == NO_COOKIES_HEADER {
             continue;
         }
         // the page cannot set a User-Agent itself: it sends the one it wants in this header
